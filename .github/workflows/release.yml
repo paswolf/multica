@@ -1,19 +1,17 @@
 name: Release
 
+# Manual only: pushing a tag must not start a release. Dispatch against the
+# tag ref so GITHUB_REF_NAME and every checkout resolve to the tag, e.g.
+# gh workflow run release.yml --ref vX.Y.Z
 on:
-  push:
-    tags:
-      # GitHub Actions uses glob patterns here, not regex. Match versioned
-      # tags broadly at the trigger layer, then enforce strict semver below.
-      - "v*.*.*"
-      - "!v*-dirty*"
+  workflow_dispatch:
 
 permissions:
   contents: write
   packages: write
 
-# Deleting and recreating a tag can enqueue multiple runs for the same ref.
-# Serialize them so publishers never race while replacing same-name assets.
+# Re-dispatching a tag can enqueue multiple runs for the same ref. Serialize
+# them so publishers never race while replacing same-name assets.
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
