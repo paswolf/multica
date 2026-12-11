@@ -1,0 +1,45 @@
+# paswolf changelog
+
+Changes this fork carries on top of upstream. Sections are named after the fork
+tags (`v<upstream-release>-paswolf.<n>`) and describe observable behaviour, not
+the implementation. Upstream's release notes remain upstream's; this file never
+replaces them.
+
+## v0.15.0-paswolf.1 — base `v0.15.0`
+
+### Added
+
+- Fork build and sync tooling: `justfile`, `PASWOLF_UPGRADE.md`, and the
+  generated patch series in `paswolf/multica-patches`.
+- `scripts/paswolf-workflow-triggers.test.mjs`: fails when any workflow regains
+  a `push`, `pull_request`, or `schedule` trigger.
+- `docker-compose.paswolf.yml`: override that points the self-hosted stack at
+  `ghcr.io/paswolf/multica-{backend,web,collab}`.
+- `deploy/helm/multica/values-paswolf.yaml`: Helm overlay for the same images.
+- `docs/security-review-claudi.md` and `docs/security-review-deepseek.md`:
+  static reviews of telemetry, exfiltration surfaces, and broader posture.
+
+### Changed
+
+- Every GitHub Actions workflow is manual dispatch only. `promote-release.yml`
+  keeps `workflow_call` because the manual `release.yml` invokes it. No push,
+  PR-branch synchronize, tag, or scheduled event starts a run.
+- Releases are built locally (`just release`); upstream release artifacts and
+  upstream CI/CD are never consumed.
+
+### Security
+
+- Dependency gate: `just audit` requires zero critical vulnerabilities and zero
+  high runtime vulnerabilities, plus a clean `govulncheck`.
+- Baseline inherited from upstream at this tag: 285 open Dependabot alerts
+  (4 critical, 104 high, 143 medium, 34 low) — 284 npm, 1 Go (`chi`). Critical
+  fixes are tracked as local commits, not folded into unrelated changes.
+
+### Fork workflow
+
+- New fork documentation lives in new files (`PASWOLF_UPGRADE.md`,
+  `CHANGELOG_PASWOLF.md`); upstream files are not used as a scratchpad.
+- The only upstream files edited are the workflow trigger blocks required to
+  disable automatic runs.
+- Fork tags use `-paswolf.<n>` so they never collide with upstream tags, and
+  CLI self-update intentionally ignores them.

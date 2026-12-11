@@ -1,0 +1,15 @@
+# Fork image repositories. Use as an overlay:
+#   helm upgrade --install multica deploy/helm/multica \
+#     -f deploy/helm/multica/values-paswolf.yaml --set images.backend.tag=v0.15.0-paswolf.1
+#
+# The tag defaults to the chart's appVersion, which `just package-chart` sets
+# to the fork tag. Override images.*.tag only when installing a chart whose
+# appVersion does not match the image you want.
+
+images:
+  backend:
+    repository: ghcr.io/paswolf/multica-backend
+  frontend:
+    repository: ghcr.io/paswolf/multica-web
+  collab:
+    repository: ghcr.io/paswolf/multica-collab
