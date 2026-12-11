@@ -1,0 +1,18 @@
+# Fork images for the self-hosted stack.
+#
+# Use it as an override on top of the upstream compose file:
+#   docker compose -f docker-compose.selfhost.yml -f docker-compose.paswolf.yml up -d
+#
+# It only repoints the three application images; every other service, volume,
+# and environment variable still comes from docker-compose.selfhost.yml.
+# Pin a build with MULTICA_IMAGE_TAG=v0.15.0-paswolf.1 instead of :latest.
+
+name: multica
+
+services:
+  backend:
+    image: ghcr.io/paswolf/multica-backend:${MULTICA_IMAGE_TAG:-latest}
+  collab:
+    image: ghcr.io/paswolf/multica-collab:${MULTICA_IMAGE_TAG:-latest}
+  frontend:
+    image: ghcr.io/paswolf/multica-web:${MULTICA_IMAGE_TAG:-latest}
