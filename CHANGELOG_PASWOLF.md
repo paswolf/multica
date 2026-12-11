@@ -31,8 +31,8 @@ replaces them.
 
 - Dependency gate: `just audit` requires zero critical vulnerabilities and zero
   high runtime vulnerabilities, plus a clean `govulncheck`.
-- Baseline inherited from upstream at this tag: 285 open Dependabot alerts
-  (4 critical, 104 high, 143 medium, 34 low) — 284 npm, 1 Go (`chi`). Critical
+- Baseline inherited from upstream at this tag: 286 open Dependabot alerts
+  (4 critical, 105 high, 143 medium, 34 low) — 285 npm, 1 Go (`chi`). Critical
   fixes are tracked as local commits, not folded into unrelated changes.
 
 ### Fork workflow
