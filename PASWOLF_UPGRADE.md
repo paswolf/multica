@@ -172,8 +172,8 @@ Dev-only highs and mediums are accepted explicitly in
 smallest patch-level bumps; use `pnpm.overrides` only for transitive packages
 that no direct dependency can move. Regenerate lockfiles, never hand-edit them.
 
-Baseline at the first fork tag: 285 open Dependabot alerts (4 critical, 104
-high, 143 medium, 34 low); 284 npm, 1 Go (`chi`).
+Baseline at the first fork tag: 286 open Dependabot alerts (4 critical, 105
+high, 143 medium, 34 low); 285 npm, 1 Go (`chi`).
 
 ## Docker and Helm consumers
 
