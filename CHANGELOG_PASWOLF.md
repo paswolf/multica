@@ -31,6 +31,8 @@ replaces them.
 
 - Dependency gate: `just audit` requires zero critical vulnerabilities and zero
   high runtime vulnerabilities, plus a clean `govulncheck`.
+- Closed the four critical npm advisories with `pnpm` overrides:
+  `cross-spawn` 7.1.0, `shell-quote` 1.11.0, `proxy-addr` 2.0.8, `tar` 7.5.19.
 - Baseline inherited from upstream at this tag: 286 open Dependabot alerts
   (4 critical, 105 high, 143 medium, 34 low) — 285 npm, 1 Go (`chi`). Critical
   fixes are tracked as local commits, not folded into unrelated changes.
