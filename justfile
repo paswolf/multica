@@ -173,7 +173,10 @@ build-cli tag=paswolf_tag:
     [ -n "$tag" ] || { echo "no *-paswolf.* tag found: create one with 'just tag'" >&2; exit 1; }
     git rev-parse -q --verify "refs/tags/$tag" >/dev/null || { echo "no such tag: $tag" >&2; exit 1; }
     rm -rf "{{dist}}/cli"
-    GORELEASER_CURRENT_TAG="$tag" goreleaser release --clean --skip=publish
+    notes=$(mktemp)
+    trap 'rm -f "$notes"' EXIT
+    printf '# %s\n\nLocal fork build from the paswolf stack.\n' "$tag" > "$notes"
+    GORELEASER_CURRENT_TAG="$tag" goreleaser release --clean --skip=publish --release-notes "$notes"
     mkdir -p "{{dist}}/cli"
     shopt -s nullglob
     mv dist/*.tar.gz dist/*.zip dist/checksums.txt "{{dist}}/cli"/
