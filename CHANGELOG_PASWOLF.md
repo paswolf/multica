@@ -33,6 +33,11 @@ replaces them.
   high runtime vulnerabilities, plus a clean `govulncheck`.
 - Closed the four critical npm advisories with `pnpm` overrides:
   `cross-spawn` 7.1.0, `shell-quote` 1.11.0, `proxy-addr` 2.0.8, `tar` 7.5.19.
+- Closed every high-severity npm advisory. Family bumps include `react-router`
+  7.18.5, `vite` 8.1.6, `undici` 7.30.1, `hono` 4.12.25, `zod` 4.6.7,
+  `query-string` 9.5.1, `tar` 8.0.2, and `electron-builder` 26.18.0.
+- Bumped `github.com/go-chi/chi/v5` to 5.4.0; `govulncheck` reports no
+  reachable vulnerabilities.
 - Baseline inherited from upstream at this tag: 286 open Dependabot alerts
   (4 critical, 105 high, 143 medium, 34 low) — 285 npm, 1 Go (`chi`). Critical
   fixes are tracked as local commits, not folded into unrelated changes.
