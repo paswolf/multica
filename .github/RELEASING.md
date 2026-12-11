@@ -2,10 +2,15 @@
 
 ## Normal release
 
-Release from a reviewed commit on `main` by creating and pushing a new semantic
-version tag such as `v0.18.4`. The Release workflow intentionally has no manual
-trigger: a tag push is the only event that can publish binaries, Homebrew
-formulae, and container images.
+Release from a reviewed commit on `main` by creating a new semantic version tag
+such as `v0.18.4`, then dispatching the Release workflow against that tag:
+
+```bash
+gh workflow run release.yml --ref v0.18.4
+```
+
+The workflow has no push trigger, so tagging alone never publishes binaries,
+Homebrew formulae, or container images.
 
 The verification job runs the Go tests and `govulncheck` before any publishing
 job starts. The vulnerability scan is fail-closed by default.

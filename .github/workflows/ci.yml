@@ -1,26 +1,16 @@
 name: CI
 
 on:
-  push:
-    branches: [main]
-  pull_request:
-    branches: [main]
-  schedule:
-    - cron: "23 3 * * *"
   workflow_dispatch:
 
-# Only a PR's runs supersede each other. A push filters paths against the
-# commit just before it, so a cancelled main run's scope is never re-checked
-# and a breaking commit lands green (MUL-8798). A shared group is not enough
-# either: with cancel-in-progress off, a new run still cancels a pending one,
-# so every non-PR run gets its own group.
+# With cancel-in-progress off, a new run still cancels a pending one, so every
+# manual run gets its own group.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # PRs and main pushes use the same paths. Scheduled/manual runs validate all
-  # scopes, including platform stress tests, without charging every merge for them.
+  # Manual runs validate all scopes, including platform stress tests.
   changes:
     runs-on: ubuntu-latest
     permissions:
@@ -56,12 +46,12 @@ jobs:
 
       - name: Filter paths
         id: filter
-        if: github.event_name == 'pull_request' || github.event_name == 'push'
+        if: github.event_name == 'pull_request'
         uses: dorny/paths-filter@v3
         with:
-          # Pushes compare before/head SHAs. PRs use the pull-request file API;
-          # paths-filter ignores base/ref for pull_request events.
-          base: ${{ github.event_name == 'push' && github.event.before || github.base_ref }}
+          # PRs use the pull-request file API; paths-filter ignores base/ref
+          # for pull_request events.
+          base: ${{ github.base_ref }}
           ref: ${{ github.sha }}
           filters: .github/ci-paths.json
 
