@@ -5,6 +5,40 @@ tags (`v<upstream-release>-paswolf.<n>`) and describe observable behaviour, not
 the implementation. Upstream's release notes remain upstream's; this file never
 replaces them.
 
+## v0.15.0-paswolf.2 — base `v0.15.0`
+
+### Changed
+
+- Fork deploy settings live only in the overlays (`values-paswolf.yaml`,
+  `docker-compose.paswolf.yml`); upstream `values.yaml` and
+  `docker-compose.selfhost.yml` are unchanged again. The Helm chart must be
+  installed with `values-paswolf.yaml`: without it, the chart requests
+  upstream image names with the fork tag, which do not exist, so the install
+  fails instead of running without the privacy defaults.
+- The compose overlay requires `PASWOLF_IMAGE_TAG` for all three images and
+  never falls back to `:latest`. The Helm overlay leaves image tags to the
+  packaged chart's appVersion, so the chart version pins every image.
+
+### Security
+
+- Both overlays disable self-host telemetry (`DO_NOT_TRACK=1`), the VCS
+  integration surface, PostHog (`ANALYTICS_DISABLED=true`), and the community
+  theme store (`MULTICA_THEME_REGISTRY_URL=off`). Each can be turned back on by
+  overriding its value.
+- The chart's configmap gains an `analyticsDisabled` value
+  (`ANALYTICS_DISABLED`).
+- `MULTICA_THEME_REGISTRY_URL=off` turns the theme store off with an info log
+  line; upstream turns it off only via an invalid URL, logged as an error.
+
+### Fork workflow
+
+- Corrects the paswolf.1 note on upstream edits. Upstream files are edited
+  only where a change cannot live in a new file: workflow trigger blocks,
+  dependency manifests and lockfiles, the `DO_NOT_TRACK` client-usage gate and
+  the theme store `off` value (`server/cmd/server`), Dockerfile `ENV` and OCI
+  labels, the chart's `Chart.yaml` annotation, and its `analyticsDisabled`
+  configmap line.
+
 ## v0.15.0-paswolf.1 — base `v0.15.0`
 
 ### Added
