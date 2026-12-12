@@ -36,6 +36,9 @@ RUN --mount=type=cache,target=/root/.cache/go-build \
 # --- Runtime stage ---
 FROM alpine:3.24
 
+# Associates the GHCR package with the repository that publishes it.
+LABEL org.opencontainers.image.source="https://github.com/paswolf/multica"
+
 RUN apk add --no-cache ca-certificates tzdata
 
 WORKDIR /app
