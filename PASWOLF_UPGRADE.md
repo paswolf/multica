@@ -177,23 +177,34 @@ high, 143 medium, 34 low); 285 npm, 1 Go (`chi`).
 
 ## Docker and Helm consumers
 
-Self-host with the fork images:
+Self-host with the fork images. `PASWOLF_IMAGE_TAG` is required (put it in
+`.env`); changing it is the only version switch:
 
 ```bash
-MULTICA_IMAGE_TAG=v<fork-tag> \
+PASWOLF_IMAGE_TAG=v<fork-tag> \
   docker compose -f docker-compose.selfhost.yml -f docker-compose.paswolf.yml up -d
 ```
 
-Kubernetes:
+Kubernetes, from the packaged OCI chart (`just release` publishes it). Its
+appVersion is the fork tag and every image tag follows it, so only a new chart
+version changes images. Don't install from `deploy/helm/multica` directly:
+its `Chart.yaml` carries appVersion `latest`.
 
 ```bash
-helm upgrade --install multica deploy/helm/multica \
-  -f deploy/helm/multica/values-paswolf.yaml \
-  --set images.backend.tag=v<fork-tag>
+helm upgrade --install multica oci://ghcr.io/paswolf/charts/multica \
+  --version <fork-tag without the leading v> \
+  -f deploy/helm/multica/values-paswolf.yaml
 ```
 
+Both overlays also set the fork's privacy defaults: `DO_NOT_TRACK=1`, VCS
+integration off, `ANALYTICS_DISABLED=true`, and the community theme store off
+(`MULTICA_THEME_REGISTRY_URL=off`). To enable the store, set the registry URL
+to the official index (or a mirror's) in `.env` or the Helm values.
+
 `docker-compose.paswolf.yml` and `values-paswolf.yaml` are fork-only new files;
-they never conflict with upstream.
+they never conflict with upstream. The chart's `templates/configmap.yaml`
+carries one fork line (`ANALYTICS_DISABLED`), since the chart has no generic
+env hook.
 
 ## Rollback
 
