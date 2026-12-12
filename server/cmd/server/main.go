@@ -767,6 +767,7 @@ func main() {
 		LLMDisableThinking:  llmDisableThinking,
 		APIRateLimitRedis:   apiRateLimitRedis,
 		CacheRedis:          cacheRedis,
+		DisableClientUsage:  !telemetryConfig.Enabled,
 	})
 	// member_delegation_day exists only for self-host telemetry; DO_NOT_TRACK
 	// stops writing it as well as sending the snapshot.
