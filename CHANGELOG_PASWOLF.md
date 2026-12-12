@@ -5,6 +5,27 @@ tags (`v<upstream-release>-paswolf.<n>`) and describe observable behaviour, not
 the implementation. Upstream's release notes remain upstream's; this file never
 replaces them.
 
+## v0.15.0-paswolf.3 — base `v0.15.0`
+
+### Changed
+
+- The published Helm chart carries the fork's images and privacy defaults
+  itself: `just package-chart` merges `values-paswolf.yaml` into the packaged
+  `values.yaml`, so installs need no `-f`. The recipe renders the package and
+  refuses to publish one that lacks a privacy default or a fork image.
+  `values.yaml` in Git stays identical to upstream.
+- The CLI install commands in the app (onboarding, Runtimes, download page)
+  point at this fork's installers, and `install.sh` / `install.ps1` install the
+  CLI from this fork's Latest release. `install.sh` no longer installs from
+  upstream's Homebrew tap and stops, with the uninstall command, when it finds
+  a CLI installed from that tap.
+- The Runtimes page checks this fork's releases for the latest CLI version.
+
+### Fixed
+
+- `multica update` downloaded upstream's Latest release, replacing a fork
+  build with upstream's. It now updates from this fork's releases.
+
 ## v0.15.0-paswolf.2 — base `v0.15.0`
 
 ### Changed
