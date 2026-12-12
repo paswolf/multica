@@ -239,10 +239,25 @@ package-chart tag=paswolf_tag:
     cp -a "{{chart_dir}}" "$tmp/multica"
     sed -i -E "s/^version:.*/version: ${version}/" "$tmp/multica/Chart.yaml"
     sed -i -E "s/^appVersion:.*/appVersion: \"${tag}\"/" "$tmp/multica/Chart.yaml"
-    helm lint "$tmp/multica" -f "$tmp/multica/values-paswolf.yaml"
+    # Fork defaults become the packaged chart's own defaults; values.yaml in Git stays upstream's.
+    python3 scripts/paswolf-chart-values.py "$tmp/multica/values.yaml" "$tmp/multica/values-paswolf.yaml"
+    helm lint "$tmp/multica"
     mkdir -p "{{dist}}/chart"
+    pkg="{{dist}}/chart/multica-${version}.tgz"
     helm package "$tmp/multica" --destination "{{dist}}/chart"
-    ls -1 "{{dist}}/chart/multica-${version}.tgz"
+    # Refuse a package that would not deploy the fork's images and privacy defaults on its own.
+    out=$(helm template multica "$pkg" --set collab.enabled=true)
+    for want in \
+        'DO_NOT_TRACK: "1"' \
+        'ANALYTICS_DISABLED: "true"' \
+        'MULTICA_VCS_INTEGRATION_ENABLED: "false"' \
+        'MULTICA_THEME_REGISTRY_URL: "off"' \
+        "image: \"{{images}}/multica-backend:${tag}\"" \
+        "image: \"{{images}}/multica-web:${tag}\"" \
+        "image: \"{{images}}/multica-collab:${tag}\""; do
+        grep -qF "$want" <<<"$out" || { echo "packaged chart lacks: $want" >&2; rm -f "$pkg"; exit 1; }
+    done
+    ls -1 "$pkg"
 
 # push the packaged chart to this fork's OCI registry
 push-chart tag=paswolf_tag:

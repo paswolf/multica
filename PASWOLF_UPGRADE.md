@@ -33,16 +33,24 @@ Fork tags look like `v0.15.0-paswolf.1` (base release + fork revision). The
 suffix avoids colliding with fetched upstream tags. It also keeps the fork
 isolated from upstream update feeds:
 
-- CLI/daemon self-update treats only `vX.Y.Z` as a release version, so a
-  `-paswolf.N` build never self-updates.
+- The daemon's automatic self-update treats only `vX.Y.Z` as a release
+  version, so a `-paswolf.N` build never self-updates.
+- The CLI installs and updates from this fork's releases only: the app's
+  install command, `scripts/install.sh` and `scripts/install.ps1` fetch the
+  scripts from `local/stable` and the binary from the fork's Latest release,
+  and `multica update` and server-triggered updates read
+  `releaseRepo` in `server/internal/cli/update.go`. Upstream's Homebrew tap is
+  never used. Installer changes go live on `just push`; the app's command
+  changes with the next web image.
+- `install.sh --with-server` and the PowerShell self-host modes still
+  provision upstream's server and images; the fork's self-host route is the
+  compose overlay below.
 - Electron is semver-aware; do not distribute a Desktop build until its update
   feed is pointed at this fork or updates are disabled (`electron-builder.yml`
   and `apps/desktop/src/main/cli-bootstrap.ts` still name upstream).
-- Repointing CLI updates additionally requires the hardcoded
-  `repos/multica-ai/multica` paths in `server/internal/cli/update.go` (or a
-  mirror serving those paths).
 - Releases are created with `make_latest: false` semantics; promote explicitly
-  after verifying every artifact.
+  after verifying every artifact. Promotion is also what the installers and
+  `multica update` pick up.
 
 ## The justfile
 
@@ -187,13 +195,15 @@ PASWOLF_IMAGE_TAG=v<fork-tag> \
 
 Kubernetes, from the packaged OCI chart (`just release` publishes it). Its
 appVersion is the fork tag and every image tag follows it, so only a new chart
-version changes images. Don't install from `deploy/helm/multica` directly:
-its `Chart.yaml` carries appVersion `latest`.
+version changes images. `just package-chart` merges `values-paswolf.yaml` into
+the packaged chart's `values.yaml`, so the published chart carries the fork
+images and privacy defaults itself; the recipe renders the package and fails if
+they are missing. Don't install from `deploy/helm/multica` directly: its
+`Chart.yaml` carries appVersion `latest` and its `values.yaml` is upstream's.
 
 ```bash
 helm upgrade --install multica oci://ghcr.io/paswolf/charts/multica \
-  --version <fork-tag without the leading v> \
-  -f deploy/helm/multica/values-paswolf.yaml
+  --version <fork-tag without the leading v>
 ```
 
 Both overlays also set the fork's privacy defaults: `DO_NOT_TRACK=1`, VCS
@@ -201,10 +211,11 @@ integration off, `ANALYTICS_DISABLED=true`, and the community theme store off
 (`MULTICA_THEME_REGISTRY_URL=off`). To enable the store, set the registry URL
 to the official index (or a mirror's) in `.env` or the Helm values.
 
-`docker-compose.paswolf.yml` and `values-paswolf.yaml` are fork-only new files;
-they never conflict with upstream. The chart's `templates/configmap.yaml`
-carries one fork line (`ANALYTICS_DISABLED`), since the chart has no generic
-env hook.
+`docker-compose.paswolf.yml`, `values-paswolf.yaml` and
+`scripts/paswolf-chart-values.py` (needs Python's `ruamel.yaml`) are fork-only
+new files; they never conflict with upstream. The chart's
+`templates/configmap.yaml` carries one fork line (`ANALYTICS_DISABLED`), since
+the chart has no generic env hook.
 
 ## Rollback
 
