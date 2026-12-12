@@ -120,7 +120,7 @@ Conflict hotspots:
 | `pnpm-lock.yaml` | dependency fixes; never hand-merge — take upstream's file, re-apply the manifest edits, then `pnpm install --lockfile-only` |
 | `server/go.mod`, `server/go.sum` | Go dependency bumps; regenerate with `go mod tidy` |
 | future telemetry / update patches | code changes on upstream-owned files; keep one concern per commit |
-| `docs/security-review-*.md` | fork-only files; no upstream counterpart, normally conflict-free |
+| `docs/security-review-*.md`, `docs/PRODUCTION_*.md`, `docs/assets/production/` | fork-only files; no upstream counterpart, normally conflict-free |
 
 A new upstream workflow file is the dangerous case: it arrives with automatic
 triggers. `scripts/paswolf-workflow-triggers.test.mjs` fails on it, so update
