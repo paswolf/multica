@@ -1,7 +1,8 @@
-# paswolf overlay for the upstream chart. Always install with it:
+# paswolf overlay for the upstream chart. `just package-chart` merges it into
+# the packaged chart's values.yaml (scripts/paswolf-chart-values.py), so the
+# published chart needs no -f:
 #   helm upgrade --install multica oci://ghcr.io/paswolf/charts/multica \
-#     --version <fork-tag without the leading v> \
-#     -f deploy/helm/multica/values-paswolf.yaml
+#     --version <fork-tag without the leading v>
 #
 # Fork settings live here, not in values.yaml, so upstream syncs never
 # conflict with them.

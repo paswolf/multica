@@ -4,8 +4,8 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 # Build a self-contained sandbox with stub `curl` and a tarball that the
-# release-binary fallback path will download. Each test supplies its own
-# `brew` stub to model a specific Homebrew failure mode.
+# release-binary path will download. Each test supplies its own `brew` stub;
+# the fork installs from its own releases, so none of them may be reached.
 _setup_sandbox() {
   local tmp="$1"
   local stub_bin="$tmp/stub-bin"
@@ -22,8 +22,13 @@ STUB
 
   cat >"$stub_bin/curl" <<'STUB'
 #!/usr/bin/env bash
+for arg in "$@"; do
+  case "$arg" in
+    http*) printf '%s\n' "$arg" >>"$MULTICA_TEST_CURL_LOG" ;;
+  esac
+done
 if [[ "$*" == *"-sI"* ]]; then
-  printf 'HTTP/2 302\r\nlocation: https://github.com/multica-ai/multica/releases/tag/v0.3.2\r\n'
+  printf 'HTTP/2 302\r\nlocation: https://github.com/paswolf/multica/releases/tag/v0.3.2\r\n'
   exit 0
 fi
 
@@ -56,6 +61,7 @@ _run_installer() {
   if ! PATH="$tmp/stub-bin:$tmp/install-bin:/usr/bin:/bin" \
     MULTICA_BIN_DIR="$tmp/install-bin" \
     MULTICA_TEST_ARCHIVE="$tmp/multica.tar.gz" \
+    MULTICA_TEST_CURL_LOG="$tmp/curl.log" \
     bash "$ROOT_DIR/scripts/install.sh" >"$out" 2>"$err"; then
     echo "install.sh exited non-zero" >&2
     cat "$out" >&2 || true
@@ -64,20 +70,23 @@ _run_installer() {
   fi
 
   if [[ ! -x "$tmp/install-bin/multica" ]]; then
-    echo "expected fallback binary at $tmp/install-bin/multica" >&2
+    echo "expected release binary at $tmp/install-bin/multica" >&2
     cat "$out" >&2 || true
     cat "$err" >&2 || true
     return 1
   fi
 
-  if ! grep -q "Homebrew output (last 80 lines):" "$err"; then
-    echo "expected diagnostic tail in stderr" >&2
-    cat "$err" >&2 || true
+  # The fork installs its own CLI build, never upstream's.
+  if ! grep -qx "https://github.com/paswolf/multica/releases/latest" "$tmp/curl.log" ||
+    ! grep -q "^https://github.com/paswolf/multica/releases/download/v0.3.2/multica-cli-0.3.2-" "$tmp/curl.log" ||
+    grep -q "multica-ai" "$tmp/curl.log"; then
+    echo "expected the CLI lookup and download from the fork's releases only" >&2
+    cat "$tmp/curl.log" >&2 || true
     return 1
   fi
 }
 
-test_brew_install_failure_falls_back_to_release_binary() {
+test_brew_on_path_is_not_used_for_install() {
   local tmp
   tmp="$(mktemp -d)"
   trap 'rm -rf "$tmp"' RETURN
@@ -85,49 +94,52 @@ test_brew_install_failure_falls_back_to_release_binary() {
   _setup_sandbox "$tmp"
   cat >"$tmp/stub-bin/brew" <<'STUB'
 #!/usr/bin/env bash
-case "${1:-}" in
-  tap)
-    exit 0
-    ;;
-  install)
-    echo "simulated brew install failure" >&2
-    exit 42
-    ;;
-  list)
-    exit 1
-    ;;
-  *)
-    exit 0
-    ;;
-esac
+echo "brew $* must not be called: upstream's tap installs upstream's CLI" >&2
+exit 99
 STUB
   chmod +x "$tmp/stub-bin/brew"
 
-  _run_installer "$tmp"
+  _run_installer "$tmp" || return 1
+  if grep -q "must not be called" "$tmp/install.err"; then
+    echo "installer called brew" >&2
+    cat "$tmp/install.err" >&2 || true
+    return 1
+  fi
 }
 
-test_brew_tap_failure_falls_back_to_release_binary() {
+test_upgrade_refuses_upstream_homebrew_install() {
   local tmp
   tmp="$(mktemp -d)"
   trap 'rm -rf "$tmp"' RETURN
 
   _setup_sandbox "$tmp"
+  # An upstream Homebrew install: `brew list` knows the package, nothing else
+  # may run, and the installed CLI is older than the fork's latest release.
   cat >"$tmp/stub-bin/brew" <<'STUB'
 #!/usr/bin/env bash
-case "${1:-}" in
-  tap)
-    echo "simulated brew tap failure" >&2
-    exit 17
-    ;;
-  *)
-    echo "brew $* should not be reached after tap failure" >&2
-    exit 99
-    ;;
-esac
+[ "${1:-}" = list ] && exit 0
+echo "brew $* must not be called" >&2
+exit 99
 STUB
   chmod +x "$tmp/stub-bin/brew"
+  printf '#!/usr/bin/env bash\necho "multica v0.3.1 (commit: test)"\n' >"$tmp/stub-bin/multica"
+  chmod +x "$tmp/stub-bin/multica"
 
-  _run_installer "$tmp"
+  if PATH="$tmp/stub-bin:$tmp/install-bin:/usr/bin:/bin" \
+    MULTICA_BIN_DIR="$tmp/install-bin" \
+    MULTICA_TEST_ARCHIVE="$tmp/multica.tar.gz" \
+    MULTICA_TEST_CURL_LOG="$tmp/curl.log" \
+    bash "$ROOT_DIR/scripts/install.sh" >"$tmp/install.out" 2>"$tmp/install.err"; then
+    echo "installer must stop on an upstream Homebrew install" >&2
+    return 1
+  fi
+  if ! grep -q "brew uninstall multica-ai/tap/multica" "$tmp/install.out" "$tmp/install.err" ||
+    grep -q "must not be called" "$tmp/install.err" ||
+    [[ -e "$tmp/install-bin/multica" ]]; then
+    echo "expected the uninstall hint, no brew upgrade and no binary install" >&2
+    cat "$tmp/install.out" "$tmp/install.err" >&2 || true
+    return 1
+  fi
 }
 
 test_remote_ssh_install_prints_token_login_hint() {
@@ -888,8 +900,8 @@ test_with_server_stops_without_compose_v2() {
   _require_compose_preflight_failure "$tmp" "no compose v2" "Docker Compose v2 is required" || return 1
 }
 
-test_brew_install_failure_falls_back_to_release_binary
-test_brew_tap_failure_falls_back_to_release_binary
+test_brew_on_path_is_not_used_for_install
+test_upgrade_refuses_upstream_homebrew_install
 test_remote_ssh_install_prints_token_login_hint
 test_local_install_does_not_print_token_login_hint
 test_with_server_uses_compose_published_ports
