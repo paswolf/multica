@@ -188,14 +188,14 @@ backend:
     # addresses (alice@example.com) or whole domains (*@example.com).
     # Empty = no restriction. Anyone else gets 403 on every API call.
     accessAllowedEmails: ""
-    # Set to "1" or "true" to disable first-party anonymous self-host
-    # telemetry collection and delivery.
-    doNotTrack: ""
-    # Self-host-only VCS integration (Forgejo / Gitea / GitLab). The official
-    # chart enables the product surface by default; operators must also provide
-    # MULTICA_VCS_SECRET_KEY through existingSecret before connections work.
-    # Set false to hide and reject the integration for this deployment.
-    vcsIntegrationEnabled: true
+    # "1" (default) disables first-party anonymous self-host telemetry
+    # collection and delivery, including client usage rows. Set to "0" to
+    # opt in.
+    doNotTrack: "1"
+    # Self-host-only VCS integration (Forgejo / Gitea / GitLab). Off by
+    # default; set true to expose it, and provide MULTICA_VCS_SECRET_KEY
+    # through existingSecret before connections work.
+    vcsIntegrationEnabled: false
     # Community theme store (Settings → Appearance → Manage, beta). Always on;
     # registryUrl points it at another registry's index.json. Empty keeps the
     # official registry.
