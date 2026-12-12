@@ -38,6 +38,9 @@ replaces them.
   `query-string` 9.5.1, `tar` 8.0.2, and `electron-builder` 26.18.0.
 - Bumped `github.com/go-chi/chi/v5` to 5.4.0; `govulncheck` reports no
   reachable vulnerabilities.
+- Helm defaults disable self-host telemetry (`DO_NOT_TRACK=1`) and the VCS
+  integration surface. `DO_NOT_TRACK` now also stops `client_usage_daily`
+  writes instead of only stopping snapshot delivery.
 - Baseline inherited from upstream at this tag: 286 open Dependabot alerts
   (4 critical, 105 high, 143 medium, 34 low) — 285 npm, 1 Go (`chi`). Critical
   fixes are tracked as local commits, not folded into unrelated changes.
