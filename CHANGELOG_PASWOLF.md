@@ -5,6 +5,14 @@ tags (`v<upstream-release>-paswolf.<n>`) and describe observable behaviour, not
 the implementation. Upstream's release notes remain upstream's; this file never
 replaces them.
 
+## Unreleased
+
+### Added
+
+- `docs/PRODUCTION_EKS.md` and `docs/PRODUCTION_ECS.md`: production deployment
+  designs for AWS, one on EKS with this fork's Helm chart, one on ECS with
+  Fargate behind Zscaler Private Access. Diagrams in `docs/assets/production/`.
+
 ## v0.15.0-paswolf.3 — base `v0.15.0`
 
 ### Changed
