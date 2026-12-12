@@ -1,18 +1,40 @@
-# Fork images for the self-hosted stack.
-#
-# Use it as an override on top of the upstream compose file:
+# paswolf override for the upstream self-hosted stack. Always start with it:
 #   docker compose -f docker-compose.selfhost.yml -f docker-compose.paswolf.yml up -d
 #
-# It only repoints the three application images; every other service, volume,
-# and environment variable still comes from docker-compose.selfhost.yml.
-# Pin a build with MULTICA_IMAGE_TAG=v0.15.0-paswolf.1 instead of :latest.
+# Fork settings live here, not in docker-compose.selfhost.yml, so upstream
+# syncs never conflict with them. Only the keys below change; every other
+# service, volume and variable still comes from the upstream file.
+#
+# PASWOLF_IMAGE_TAG pins all three images to one fork release (for example
+# v0.15.0-paswolf.1) and is required: compose refuses to start without it, so
+# nothing ever resolves to :latest. Upstream's MULTICA_IMAGE_TAG is ignored
+# here because .env.example sets it to "latest". Changing this variable is
+# the only thing that switches versions.
 
 name: multica
 
 services:
   backend:
-    image: ghcr.io/paswolf/multica-backend:${MULTICA_IMAGE_TAG:-latest}
+    image: ghcr.io/paswolf/multica-backend:${PASWOLF_IMAGE_TAG:?set PASWOLF_IMAGE_TAG to a fork release tag such as v0.15.0-paswolf.1}
+    environment:
+      # No first-party self-host telemetry: no daily snapshot, and no
+      # client_usage_daily or member_delegation_day rows. DO_NOT_TRACK=0 in
+      # .env opts back in.
+      DO_NOT_TRACK: ${DO_NOT_TRACK:-1}
+      # Forgejo / Gitea / GitLab connections stay off until needed. Turning
+      # them on also requires MULTICA_VCS_SECRET_KEY.
+      MULTICA_VCS_INTEGRATION_ENABLED: ${MULTICA_VCS_INTEGRATION_ENABLED:-false}
+      # PostHog stays off even if POSTHOG_API_KEY is ever added: the server
+      # uses a no-op client and /api/config hands browsers no key.
+      ANALYTICS_DISABLED: ${ANALYTICS_DISABLED:-true}
+      # No community theme store: the server never fetches themes,
+      # screenshots or the registry index from GitHub, and the app hides the
+      # store. Opt in by setting MULTICA_THEME_REGISTRY_URL in .env to the
+      # official index URL
+      # (https://raw.githubusercontent.com/multica-ai/multica-themes/index/index.json)
+      # or a mirror's; an empty value still means off here.
+      MULTICA_THEME_REGISTRY_URL: ${MULTICA_THEME_REGISTRY_URL:-off}
   collab:
-    image: ghcr.io/paswolf/multica-collab:${MULTICA_IMAGE_TAG:-latest}
+    image: ghcr.io/paswolf/multica-collab:${PASWOLF_IMAGE_TAG:?set PASWOLF_IMAGE_TAG to a fork release tag such as v0.15.0-paswolf.1}
   frontend:
-    image: ghcr.io/paswolf/multica-web:${MULTICA_IMAGE_TAG:-latest}
+    image: ghcr.io/paswolf/multica-web:${PASWOLF_IMAGE_TAG:?set PASWOLF_IMAGE_TAG to a fork release tag such as v0.15.0-paswolf.1}

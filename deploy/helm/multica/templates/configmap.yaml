@@ -25,6 +25,7 @@ data:
   WORKSPACE_CREATION_ALLOWED_EMAILS: {{ .Values.backend.config.workspaceCreationAllowedEmails | quote }}
   ACCESS_ALLOWED_EMAILS: {{ .Values.backend.config.accessAllowedEmails | quote }}
   DO_NOT_TRACK: {{ .Values.backend.config.doNotTrack | quote }}
+  ANALYTICS_DISABLED: {{ .Values.backend.config.analyticsDisabled | default "" | quote }}
   MULTICA_VCS_INTEGRATION_ENABLED: {{ .Values.backend.config.vcsIntegrationEnabled | quote }}
   MULTICA_THEME_REGISTRY_URL: {{ .Values.backend.config.themeStore.registryUrl | quote }}
   MULTICA_CLOUD_URL: {{ .Values.backend.config.cloud.url | quote }}
