@@ -53,6 +53,8 @@ RUN pnpm install --frozen-lockfile --offline
 ARG NEXT_PUBLIC_APP_VERSION=dev
 ENV NEXT_PUBLIC_APP_VERSION=$NEXT_PUBLIC_APP_VERSION
 ENV STANDALONE=true
+# No anonymous Next.js build telemetry from locally built images.
+ENV NEXT_TELEMETRY_DISABLED=1
 
 # Build the web app (standalone output for minimal runtime)
 # Raise the V8 heap limit to 6 GB for `next build` only; scoped to this RUN so
@@ -71,6 +73,7 @@ RUN apk add --no-cache "libcrypto3>=3.5.8-r0" "libssl3>=3.5.8-r0"
 
 ENV NODE_ENV=production
 ENV REMOTE_API_URL=http://backend:8080
+ENV NEXT_TELEMETRY_DISABLED=1
 
 RUN addgroup --system --gid 1001 nodejs && \
     adduser --system --uid 1001 nextjs

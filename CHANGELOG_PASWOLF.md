@@ -41,6 +41,8 @@ replaces them.
 - Helm defaults disable self-host telemetry (`DO_NOT_TRACK=1`) and the VCS
   integration surface. `DO_NOT_TRACK` now also stops `client_usage_daily`
   writes instead of only stopping snapshot delivery.
+- Web image builds set `NEXT_TELEMETRY_DISABLED=1`, so `pnpm build` no longer
+  sends Next.js build telemetry.
 - Baseline inherited from upstream at this tag: 286 open Dependabot alerts
   (4 critical, 105 high, 143 medium, 34 low) — 285 npm, 1 Go (`chi`). Critical
   fixes are tracked as local commits, not folded into unrelated changes.
