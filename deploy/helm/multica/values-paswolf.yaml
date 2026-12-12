@@ -1,10 +1,17 @@
-# Fork image repositories. Use as an overlay:
-#   helm upgrade --install multica deploy/helm/multica \
-#     -f deploy/helm/multica/values-paswolf.yaml --set images.backend.tag=v0.15.0-paswolf.1
+# paswolf overlay for the upstream chart. Always install with it:
+#   helm upgrade --install multica oci://ghcr.io/paswolf/charts/multica \
+#     --version <fork-tag without the leading v> \
+#     -f deploy/helm/multica/values-paswolf.yaml
 #
-# The tag defaults to the chart's appVersion, which `just package-chart` sets
-# to the fork tag. Override images.*.tag only when installing a chart whose
-# appVersion does not match the image you want.
+# Fork settings live here, not in values.yaml, so upstream syncs never
+# conflict with them.
+#
+# Image tags are deliberately left unset: they default to the chart's
+# appVersion, which `just package-chart` stamps with the fork tag. Every
+# image therefore matches the chart release, and only installing a different
+# chart version changes them. Installing from the source directory instead
+# would resolve to :latest, because its Chart.yaml carries appVersion
+# "latest"; use the packaged chart.
 
 images:
   backend:
@@ -13,3 +20,24 @@ images:
     repository: ghcr.io/paswolf/multica-web
   collab:
     repository: ghcr.io/paswolf/multica-collab
+
+backend:
+  config:
+    # No first-party self-host telemetry: no daily snapshot, and no
+    # client_usage_daily or member_delegation_day rows. "0" opts back in.
+    doNotTrack: "1"
+    # Forgejo / Gitea / GitLab connections stay off until needed. Turning
+    # them on also requires MULTICA_VCS_SECRET_KEY in existingSecret.
+    vcsIntegrationEnabled: false
+    # PostHog stays off even if POSTHOG_API_KEY ever appears in
+    # existingSecret: the server uses a no-op client and /api/config hands
+    # browsers no key. (Fork-only value; the configmap template reads it.)
+    analyticsDisabled: "true"
+    # No community theme store: the server never fetches themes, screenshots
+    # or the registry index from GitHub, and the app hides the store. Opt in
+    # by setting the official index URL
+    # (https://raw.githubusercontent.com/multica-ai/multica-themes/index/index.json)
+    # or a mirror's. "off" is a fork patch; without it the server still turns
+    # the store off, just with an error log line at boot.
+    themeStore:
+      registryUrl: "off"
