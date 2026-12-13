@@ -21,6 +21,12 @@ replaces them.
   `MULTICA_SLACK_SECRET_KEY` joins the app secret. Baselines rise to about
   $1,157 (EKS) and $1,142 (ECS, which reuses an App Connector NAT gateway) a
   month. The diagrams do not show the firewall yet.
+- Both production designs describe a lean variant and recommend it as the
+  starting point: one backend replica without Valkey, a Single-AZ
+  db.t4g.medium, two zones, and AWS and Slack traffic through a NAT gateway,
+  filtered by name with Route 53 Resolver DNS Firewall instead of VPC endpoints
+  and Network Firewall. About $245 a month on EKS and $465 on ECS ($337 of it
+  ZPA), with the parts to add back priced one by one.
 
 ## v0.15.0-paswolf.3 — base `v0.15.0`
 
