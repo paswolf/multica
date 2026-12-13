@@ -15,13 +15,13 @@ Multica runs on Amazon ECS with AWS Fargate in one region, across three Availabi
 The design rests on six choices:
 
 - **Private by construction.** Multica has no public endpoint and no public DNS name. An internal ALB serves one hostname, and two ZPA App Connectors in the VPC are the only way in. TLS runs end to end from the browser to the ALB.
-- **No route out for Multica.** The tasks and databases reach AWS only through VPC endpoints. The only NAT gateways serve the App Connectors' tunnels to the ZPA cloud. The fork's privacy defaults (telemetry, product analytics, VCS integration and theme store off) are set in the task definition, and the pipeline refuses a deployment without them.
+- **No general route out for Multica.** The tasks and databases reach AWS only through VPC endpoints. The backend's one way out is HTTPS to Slack, for Multica's Slack integration: AWS Network Firewall passes only Slack's domains, then one of the App Connectors' NAT gateways. Otherwise the NAT gateways serve only the App Connectors' tunnels to the ZPA cloud. The fork's privacy defaults (telemetry, product analytics, VCS integration and theme store off) are set in the task definition, and the pipeline refuses a deployment without them.
 - **No servers to run for Multica.** Fargate runs the tasks on Graviton; there are no nodes, no Kubernetes version upgrades and no cluster add-ons. ECS reads secrets from Secrets Manager itself, and task roles give AWS access.
 - **Direct database connections.** There is no RDS Proxy or PgBouncer in front of the database: Multica holds session-level advisory locks for migrations and background jobs, which a transaction pooler breaks and RDS Proxy pins.
 - **Encrypted agent secrets.** Multica's built-in envelope encryption seals agent environment variables and MCP configs with data keys that a KMS key wraps.
 - **Login codes by email, behind company sign-in.** ZPA admits only people the company identity provider has authenticated; Multica then sends its own login code from a DKIM-signed company subdomain through SES.
 
-The fixed baseline is about **$886 a month** in us-east-1 at on-demand prices, before logs, data transfer and storage growth; $337 of it is the AWS side of ZPA (see Sizing and cost). AWS and Zscaler facts and prices were checked on 12 December 2026.
+The fixed baseline is about **$1,142 a month** in us-east-1 at on-demand prices, before logs, data transfer and storage growth; $337 of it is the AWS side of ZPA and $256 the Slack path (see Sizing and cost). AWS and Zscaler facts and prices were checked on 12 December 2026, Network Firewall's on 13 December 2026.
 
 Four things to know before approving:
 
@@ -49,8 +49,8 @@ This document follows the companion EKS design section by section. Two things ch
 | Shell into a container | `kubectl exec` | ECS Exec |
 | Operator and CI access | private Kubernetes API, through VPN, Transit Gateway or a runner in the VPC | the regional AWS API with IAM; no network path needed |
 | User access | ALB internal or internet-facing, an open decision | internal ALB, reachable only through ZPA |
-| Egress | none; VPC endpoints only | none for Multica; NAT only for the App Connectors |
-| Monthly baseline | $865 | $886, of which $337 is ZPA's AWS side |
+| Egress | VPC endpoints for AWS; Slack through Network Firewall and its own NAT gateway | VPC endpoints for AWS; Slack through Network Firewall and an App Connector NAT gateway; otherwise NAT only for the App Connectors |
+| Monthly baseline | $1,157 | $1,142, of which $337 is ZPA's AWS side |
 
 **What ECS gives up.**
 
@@ -62,24 +62,27 @@ This document follows the companion EKS design section by section. Two things ch
 
 ![Multica on ECS with ZPA: request path and AWS services](assets/production/ecs-architecture.png)
 
-Every request enters through Zscaler. Client Connector carries it to the ZPA cloud, which hands it to an App Connector inside the VPC; the connector opens the connection to the internal ALB. The App Connectors' tunnels are the only traffic through the NAT gateways. The tasks reach AWS only through the VPC endpoints, and only the backend talks to the database and Valkey.
+_The diagram predates the Slack path: it does not show the Network Firewall endpoint described under Network._
+
+Every request enters through Zscaler. Client Connector carries it to the ZPA cloud, which hands it to an App Connector inside the VPC; the connector opens the connection to the internal ALB. The App Connectors' tunnels, and the backend's Slack traffic after the firewall, are the only traffic through the NAT gateways. The tasks reach AWS only through the VPC endpoints, and only the backend talks to the database and Valkey.
 
 ## Network
 
 **Region.** This design assumes us-east-1 (N. Virginia). The SES SMTP VPC endpoint does not support use1-az2, use1-az3 or use1-az5, and Fargate offers no ARM64 in use1-az3, so build the VPC in use1-az1, use1-az4 and use1-az6. These are AZ IDs; each account maps them to its own AZ names.
 
-**VPC.** Take one VPC from the company's IP address plan, sized at least /16, that does not overlap the corporate network. Use three Availability Zones. The app and data tiers span all three; the public and connector tiers are needed only in the two zones that hold App Connectors:
+**VPC.** Take one VPC from the company's IP address plan, sized at least /16, that does not overlap the corporate network. Use three Availability Zones. The app and data tiers span all three; the public and connector tiers are needed only in the two zones that hold App Connectors, and the firewall tier in one of them:
 
 | Tier | Size per AZ (example) | Holds | Default route |
 | --- | --- | --- | --- |
 | Public | /28 | NAT gateways only | internet gateway |
 | Connector | /26 | the ZPA App Connectors | the NAT gateway in the same AZ |
-| Private app | /20 | the internal ALB, the ECS tasks and the interface endpoints | none |
+| Firewall | /28, one connector zone | the Network Firewall endpoint | the NAT gateway in the same AZ |
+| Private app | /20 | the internal ALB, the ECS tasks and the interface endpoints | the firewall endpoint, which passes only Slack |
 | Private data | /24 | RDS and ElastiCache | none |
 
 Every Fargate task gets its own address in the app tier. The connector tier stays separate so that security groups, route tables and Multica's trusted-proxy list can tell App Connectors apart from everything else.
 
-**Two kinds of egress.** App Connectors must reach the ZPA cloud on the internet, so their subnets route to NAT gateways. Nothing else does: the ECS tasks, the ALB and the databases have no route out of the VPC, and reach AWS only through VPC endpoints.
+**Two kinds of egress.** App Connectors must reach the ZPA cloud on the internet, so their subnets route to NAT gateways. The backend reaches Slack through the firewall and then one of those NAT gateways. Nothing else leaves: the ECS tasks, the ALB and the databases reach AWS only through VPC endpoints, and only the backend's security group has a rule to the internet.
 
 - Tasks pull images from ECR (`ecr.api`, `ecr.dkr`, with the layers served from S3 through the gateway endpoint). Fargate needs both ECR endpoints and the S3 gateway endpoint from platform version 1.4.0 on ([ECR endpoints](https://docs.aws.amazon.com/AmazonECR/latest/userguide/vpc-endpoints.html)).
 - The `awslogs` driver writes to CloudWatch Logs (`logs`).
@@ -89,15 +92,28 @@ Every Fargate task gets its own address in the app tier. The connector tier stay
 
 Fargate tasks need no ECS endpoints of their own ([ECS endpoints](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/vpc-endpoints.html)). Turn on private DNS for every interface endpoint so the normal AWS hostnames resolve to it. That makes 7 interface endpoints in 3 AZs: at $0.01 per endpoint per AZ per hour, $153 a month, plus $0.01 per GB processed ([PrivateLink pricing](https://aws.amazon.com/privatelink/pricing/)). The S3 gateway endpoint is free. If the network team already runs shared endpoints in a central VPC, use those instead.
 
-Running the tasks without egress has these consequences:
+Running the tasks without general egress has these consequences:
 
 - **Every image must already be in ECR,** copied by the release pipeline.
 - **If you set an S3 gateway endpoint policy, it must allow ECR's layer bucket** (`prod-us-east-1-starport-layer-bucket`) next to the attachments bucket.
-- **Some optional features stay off because they need the internet:** Google sign-in (the backend verifies the login with Google), the server-side LLM assist and the chat-platform integrations. Turning any of them on means adding controlled egress for the backend.
+- **Some optional features stay off because they need the internet:** Google sign-in (the backend verifies the login with Google), the server-side LLM assist and the chat-platform integrations other than Slack. Turning any of them on means adding its domains to the firewall's allowlist.
 
-**NAT gateways.** Two, one in each connector zone, so a zone failure takes out at most one App Connector. Each costs $0.045 an hour plus $0.005 for its public IPv4 address, $36.50 a month, $73 for both, plus $0.045 per GB processed ([VPC pricing](https://aws.amazon.com/vpc/pricing/)). Every byte between users and Multica passes them, because the App Connectors carry it to and from the ZPA cloud. The NAT gateways charge for processing both directions, and what users download also counts as data transfer out of AWS.
+**NAT gateways.** Two, one in each connector zone, so a zone failure takes out at most one App Connector. Each costs $0.045 an hour plus $0.005 for its public IPv4 address, $36.50 a month, $73 for both, plus $0.045 per GB processed ([VPC pricing](https://aws.amazon.com/vpc/pricing/)). Every byte between users and Multica passes them, because the App Connectors carry it to and from the ZPA cloud. The NAT gateways charge for processing both directions, and what users download also counts as data transfer out of AWS. One of them also carries the backend's Slack traffic, below.
 
-**Flow logs.** Turn on VPC Flow Logs for the VPC. They show that only the connector subnets talk to the internet, and are the first place to look when a connection is refused.
+**Egress for Slack.** Multica's Slack integration connects out to Slack over Socket Mode, so Slack needs no inbound path and no public Request URL. The backend needs HTTPS to `slack.com` (the Web API) and to its subdomains: the Socket Mode WebSockets (`wss-primary.slack.com`, `wss-backup.slack.com`) and file transfers (`files.slack.com`). Slack publishes no fixed address ranges for these, so the filter has to work on names, which security groups cannot do.
+
+- **Route.** The private app subnets' default route points at the firewall endpoint in the firewall subnet, in one of the two connector zones. The firewall subnet routes to the NAT gateway of that zone, and that zone's public subnet routes the app subnets' ranges back to the firewall endpoint, so both directions pass the firewall. The public subnets hold only NAT gateways, so that return route affects nothing else, and the App Connectors' own traffic never passes the firewall.
+- **Rules.** One stateful domain-list rule group in allowlist mode, matching the TLS server name (SNI) and the HTTP Host header, lists `slack.com` and `.slack.com` (the leading dot covers every subdomain). Use strict rule order with a default action that drops established connections: the TLS handshake then reaches the rule group, and anything not on the list is refused. A default that drops every packet would stop connections before the server name is seen. A client can fake the server name; Network Firewall's resolved-IP validation (`AWS_ROUTE_53_RESOLVED_DOMAIN`) guards against that, but needs a Route 53 Resolver rule group ([Network Firewall domain lists](https://docs.aws.amazon.com/network-firewall/latest/developerguide/stateful-rule-groups-domain-names.html)).
+- **Security groups.** Only `multica-backend` gets TCP 443 to the internet. The frontend and the key service tasks keep their endpoint-only rules, so the route alone gives them no way out.
+- **One Availability Zone.** Slack is not on Multica's critical path. If the firewall's zone fails, Slack messages wait until it is back, and the rest of Multica keeps working. Tasks in the other zones cross zones to reach the endpoint. A firewall endpoint in each zone would triple the hourly charge.
+- **AWS stays on the endpoints.** The allowlist names only Slack. Sending AWS traffic through the firewall instead would put AWS's service domains on the list and every image pull and S3 transfer under per-GB firewall charges.
+- **Cost.** The firewall endpoint costs $0.395 an hour, $288 a month, plus $0.065 per GB inspected ([Network Firewall pricing](https://aws.amazon.com/network-firewall/pricing/)). The NAT gateway chained to it pays no hourly charge while the firewall runs, which saves $33 a month, and no processing charge for the Slack traffic; the App Connector's traffic through it is still charged per GB. Chat traffic is small, so the per-GB charges, the cross-zone transfer and the data transfer out stay minor next to the hourly charge.
+- **Logs.** Send the firewall's alert and flow logs to CloudWatch Logs. A refused connection shows up there with the server name it asked for.
+- **Several replicas.** Each Slack app holds one Socket Mode connection, on one backend task at a time: the backend takes a lease on it in the database, so two tasks never receive the same event twice.
+
+If the company already filters server traffic to the internet centrally, for example through an inspection VPC, allowlist the Slack domains there instead of running a firewall in this VPC.
+
+**Flow logs.** Turn on VPC Flow Logs for the VPC. With the firewall's logs, they show that only the connector subnets and, through the firewall, the backend's Slack connections reach the internet, and are the first place to look when a connection is refused.
 
 ## Access through Zscaler ZPA
 
@@ -168,7 +184,7 @@ On Fargate each task has its own network interface and its own security groups (
 | `multica-connector` | App Connectors | none | TCP 443 to the internet (the ZPA cloud); TCP 80 and 443 to the operating system's package repositories; TCP 443 and 80 to `multica-alb` |
 | `multica-alb` | internal ALB | TCP 443 and 80 from `multica-connector`; TCP 8080 from `multica-web` | TCP 3000 to `multica-web`; TCP 8080 to `multica-backend` |
 | `multica-web` | frontend tasks | TCP 3000 from `multica-alb` | TCP 8080 to `multica-alb`; TCP 443 to `multica-endpoints` and to the S3 prefix list |
-| `multica-backend` | backend tasks | TCP 8080 from `multica-alb` | TCP 5432 to `multica-rds`; TCP 6379 and 6380 to `multica-valkey`; TCP 443 and 465 to `multica-endpoints`; TCP 443 to the S3 prefix list |
+| `multica-backend` | backend tasks | TCP 8080 from `multica-alb` | TCP 5432 to `multica-rds`; TCP 6379 and 6380 to `multica-valkey`; TCP 443 and 465 to `multica-endpoints`; TCP 443 to the S3 prefix list; TCP 443 to the internet, which the firewall limits to Slack |
 | `multica-key-service` | key service and database admin tasks | none | TCP 5432 to `multica-rds`; TCP 443 to `multica-endpoints` and to the S3 prefix list |
 | `multica-endpoints` | the interface endpoints | TCP 443 from the three task groups; TCP 465 from `multica-backend` | none |
 | `multica-rds` | the database | TCP 5432 from `multica-backend` and `multica-key-service` | none |
@@ -178,6 +194,7 @@ Notes on these rules:
 
 - **Each task fetches for itself.** On Fargate the image pull, the secrets and the log stream all use the task's own network interface. So even the frontend, which calls no AWS API, needs the outbound rules to the endpoints and to S3, where ECR keeps the image layers.
 - **Connector egress.** Zscaler requires only outbound TCP 443 to the ZPA cloud, and accepts no inbound connections. UDP 443 is needed only for Zscaler Digital Experience; open it if the company uses that ([ZPA IP ranges and ports](https://config.zscaler.com/private.zscaler.com/zpa)). Zscaler publishes its address ranges and announces new ones 90 days ahead; limiting the rule to them is possible, but someone must then keep it current.
+- **Slack.** Security groups cannot name domains, so the backend's rule to the internet is open on TCP 443; the firewall narrows it to Slack (see Network).
 - **DNS and time** come from the VPC's resolver and from Amazon Time Sync, which security groups do not filter.
 - **TLS inspection.** If the company's own egress inspection ever sits in the connectors' path, it must not intercept TLS to the ZPA cloud: the connectors pin certificates.
 
@@ -385,6 +402,7 @@ After that:
 - `JWT_SECRET`
 - `SMTP_USERNAME` and `SMTP_PASSWORD`
 - `REDIS_URL`
+- `MULTICA_SLACK_SECRET_KEY`: a base64-encoded 32-byte key (`openssl rand -base64 32`) that encrypts the Slack tokens Multica stores. Without it the Slack integration is off. Replacing or losing it makes every connected Slack app unreadable; to rotate it, deploy the old key as `MULTICA_SLACK_SECRET_KEY_PREVIOUS` and re-seal the stored rows with upstream's `rekey_secrets` command.
 
 The backend task definition maps each JSON key to an environment variable with a `secrets` entry whose `valueFrom` names the secret and the key, for example `arn:aws:secretsmanager:us-east-1:<account>:secret:multica/prod/app-<suffix>:DATABASE_URL::`. The task execution role, not the task role, reads them: it needs `secretsmanager:GetSecretValue` on that secret and `kms:Decrypt` on `multica-secrets`. `multica/prod/key-service` works the same way for the key service. RDS keeps the master password in its own managed secret; have it encrypted with `multica-secrets` too (`master_user_secret_kms_key_id` in Terraform). Each of these three secrets costs $0.40 a month.
 
@@ -581,7 +599,7 @@ RATE_LIMIT_AUTH=60
 RATE_LIMIT_AUTH_VERIFY=120
 ```
 
-The secrets (`DATABASE_URL`, `JWT_SECRET`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `REDIS_URL`) come from `multica/prod/app` through `secrets` entries, as described under Encryption and secrets. The rate-limit values are explained under Access through Zscaler ZPA. ECS sets `AWS_REGION` in every task itself. Leave `GOOGLE_CLIENT_ID` unset: Google sign-in needs egress the tasks do not have.
+The secrets (`DATABASE_URL`, `JWT_SECRET`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `REDIS_URL`, `MULTICA_SLACK_SECRET_KEY`) come from `multica/prod/app` through `secrets` entries, as described under Encryption and secrets. The rate-limit values are explained under Access through Zscaler ZPA. ECS sets `AWS_REGION` in every task itself. Leave `GOOGLE_CLIENT_ID` unset: Google sign-in needs Google's domains, which the firewall does not allow.
 
 **The frontend's settings:**
 
@@ -699,6 +717,7 @@ ZPA keeps its own record of who connected to the application segment, from which
 | --- | --- | --- |
 | A task or an Availability Zone | Tasks in other zones keep serving; RDS fails over in typically 60 to 120 seconds | Automatic; ECS replaces tasks, pgx reconnects |
 | One App Connector, or the NAT gateway in its zone | ZPA sends new connections through the other connector; open connections drop and reconnect | Automatic, as long as one connector remains |
+| The Slack firewall's zone, its firewall endpoint or its NAT gateway | Slack messages wait; the rest of Multica keeps working | Automatic when it returns; each Slack app reconnects |
 | ZPA itself, or the company identity provider | Nobody can reach Multica; the service and its data are unaffected | Wait for the provider. There is no second way in for users |
 | Valkey unavailable | Login requests fail with 503; live updates stop crossing tasks | Automatic when Valkey returns |
 | `multica-data-keys` disabled or its policy broken | Backend tasks refuse to start once data keys exist | Re-enable the key or fix the policy |
@@ -709,7 +728,7 @@ ZPA keeps its own record of who connected to the application segment, from which
 
 ## Security and privacy
 
-**Nothing leaves on its own.** The tasks have no route to the internet; the only NAT gateways serve the App Connector subnets. On top of that, the backend's task definition turns off everything upstream Multica would send out, and the pipeline refuses a task definition without it:
+**Nothing leaves on its own, except to Slack.** The tasks' only way out is the firewall, which passes HTTPS from the backend to Slack and nothing else; otherwise the NAT gateways serve only the App Connector subnets. On top of that, the backend's task definition turns off everything upstream Multica would send out, and the pipeline refuses a task definition without it:
 
 - self-host telemetry (`DO_NOT_TRACK=1`);
 - product analytics (`ANALYTICS_DISABLED=true`);
@@ -717,6 +736,8 @@ ZPA keeps its own record of who connected to the application segment, from which
 - the community theme store.
 
 The server-side LLM assist stays inert until someone configures a key.
+
+**What goes to Slack.** Messages addressed to a Multica bot, the agent's replies and progress, and files exchanged in those conversations. When someone @-mentions the bot in a thread, Multica reads the thread's recent messages from Slack as context. Each agent gets its own Slack app, created from the manifest in Multica's Slack guide in the company's Slack workspace; its tokens are stored encrypted with `MULTICA_SLACK_SECRET_KEY`. A Slack user must first link their Slack account to their Multica account through a link to Multica's own address, which opens only through ZPA, so only people ZPA admits can use the bot, and every message is checked against their workspace membership.
 
 **But the agents run elsewhere.** Users connect Multica to AI coding tools through a daemon on their own machines. The issues, comments and repository context those agents work on go to whichever AI provider the user's tool is set up with. The server never calls those providers. Deciding which providers and accounts are approved, and which repositories may be connected, is a policy decision that belongs next to this design.
 
@@ -772,7 +793,7 @@ The plaintext hops all stay inside the private app subnets: the ALB to the tasks
 
 That is generous for one company's task tracker. Watch the database's CPU and memory and the tasks' usage during the pilot before changing anything. The backend scales out by raising the service's task count, which Valkey and S3 already support.
 
-**Monthly baseline** (us-east-1, on-demand, 730 hours). Prices come from the AWS Price List published 3 to 11 December 2026 and AWS's on-demand EC2 and EBS price data, read on 12 December 2026.
+**Monthly baseline** (us-east-1, on-demand, 730 hours). Prices come from the AWS Price List published 3 to 11 December 2026 and AWS's on-demand EC2 and EBS price data, read on 12 December 2026, and from the Network Firewall pricing page, read on 13 December 2026.
 
 | Item | Rate | Per month |
 | --- | --- | --- |
@@ -791,12 +812,14 @@ That is generous for one company's task tracker. Watch the database's CPU and me
 | KMS: 4 keys | $1 per key, rising to $3 after the second yearly rotation | $4.00 |
 | Secrets Manager: 3 secrets | $0.40 per secret | $1.20 |
 | Route 53 private hosted zone | $0.50 per zone | $0.50 |
-| **Total** |  | **$886** |
+| Network Firewall endpoint for Slack, 1 AZ | $0.395 an hour; $0.065 per GB | $288.35 + data |
+| NAT gateway chained to the firewall | its hourly charge is waived | −$32.85 |
+| **Total** |  | **$1,142** |
 
 **Not included, because each depends on usage:**
 
 - CloudWatch Logs ingestion and storage, and Container Insights if turned on;
-- data processed by the endpoints and NAT gateways;
+- data processed by the endpoints, the NAT gateways and the firewall ($0.065 per GB of Slack traffic);
 - data transfer out to the ZPA cloud: what users download from Multica leaves AWS through the NAT gateways; the first 100 GB a month are free, then $0.09 per GB;
 - S3 storage, at $0.023 per GB-month, and ECR storage;
 - SES, at $0.10 to $0.16 per 1,000 emails, depending on the pricing plan;
@@ -804,13 +827,14 @@ That is generous for one company's task tracker. Watch the database's CPU and me
 - Database Insights Advanced, if chosen;
 - the ZPA licences.
 
-**Where the money goes.** Three lines make up 77% of the baseline: the database ($268 with storage), the App Connectors ($264 with disks) and the VPC endpoints ($153).
+**Where the money goes.** Four lines make up 85% of the baseline: the firewall endpoint ($288), the database ($268 with storage), the App Connectors ($264 with disks) and the VPC endpoints ($153).
 
-- **App Connectors and NAT:** together they are the AWS cost of ZPA, $337 a month, or $85 more if the connector AMI is billed at the RHEL rate. If the company already runs App Connectors in an AWS network that can reach this VPC, the baseline falls to about $549, plus the cost of connecting to that network. The NAT gateways exist only for the connectors.
+- **Firewall:** the price of Slack, $256 a month after the NAT gateway's waived hourly charge. Central filtered egress the company already runs would avoid it (see Network).
+- **App Connectors and NAT:** together they are the AWS cost of ZPA, $337 a month, or $85 more if the connector AMI is billed at the RHEL rate. If the company already runs App Connectors in an AWS network that can reach this VPC, the baseline falls to about $841, plus the cost of connecting to that network: the Slack path then needs a NAT gateway of its own, whose hourly charge the firewall waives. The NAT gateways exist for the connectors; one of them also carries Slack.
 - **Database:** Reserved Instances lower it. Price them after the pilot has shown the real size.
 - **Fargate:** a Compute Savings Plan lowers it. Fargate Spot, which supports Graviton, could run the frontend for less; never the backend, whose restarts run migrations and drop every WebSocket.
 
-**Compared with EKS.** The EKS design costs $865 a month on nearly the same basis, without ZPA; it leaves out its node disks and the hosted zone, a few dollars a month. ECS removes the control plane ($73) and the nodes ($197, replaced by $87 of Fargate), needs 7 interface endpoints instead of 13, and 2 WAF rules instead of 4. ZPA adds the App Connectors and their NAT gateways. The two baselines end up within $21 of each other; without the App Connectors, ECS is about $316 cheaper.
+**Compared with EKS.** The EKS design costs $1,157 a month on nearly the same basis, without ZPA; it leaves out its node disks and the hosted zone, a few dollars a month. ECS removes the control plane ($73) and the nodes ($197, replaced by $87 of Fargate), needs 7 interface endpoints instead of 13, and 2 WAF rules instead of 4. ZPA adds the App Connectors and their NAT gateways. Both designs run the same Slack firewall; here it reuses a connector's NAT gateway. The two baselines end up within $16 of each other; without the App Connectors, ECS is about $316 cheaper.
 
 ## Rollout plan and open decisions
 
@@ -823,6 +847,7 @@ That is generous for one company's task tracker. Watch the database's CPU and me
    - Agree the hostname, the application segment and the access policy with the Zscaler administrators, and get a provisioning key for a new App Connector group.
 2. **Foundations (Terraform).** Build the following:
    - the VPC, subnets, NAT gateways, VPC endpoints and Flow Logs;
+   - the Network Firewall with its Slack rule group and logs, and the routes through it to one connector zone's NAT gateway;
    - the KMS keys;
    - the private hosted zone, the ACM certificate and its validation record;
    - the internal ALB with its target groups and listeners, and the WAF web ACL with its rules in Count mode;
@@ -842,6 +867,7 @@ That is generous for one company's task tracker. Watch the database's CPU and me
    - Turn on agent-secret encryption: create the key service's database role, add the first data key with the backend-role check, run `encrypt`, then `status`.
    - Set up the alarms and run a first restore drill.
 7. **Pilot.** Limit access to one team, both in the ZPA access policy and with `ACCESS_ALLOWED_EMAILS`. Then review the WAF logs and switch the rules to Block, check sizing and the login rate limits, and widen both lists to the company.
+8. **Slack.** If the company's Slack workspace requires admin approval for apps, get it for the pilot agents' apps. Create one Slack app per agent from the manifest in Multica's Slack guide, and connect it under the agent's **Messaging** section.
 
 **To confirm in the pilot.** These are assumptions the pilot must check:
 
@@ -852,6 +878,7 @@ That is generous for one company's task tracker. Watch the database's CPU and me
 - No WAF false positives with the size rule overridden.
 - Login rate limits of 60 and 120 a minute per App Connector are enough on the busiest morning.
 - Browser and daemon WebSockets stay connected through ZPA over a whole working day.
+- A Slack app connects and answers a DM through the firewall, and a request from a backend task to any other site is refused and appears in the firewall's logs.
 
 **Open decisions.**
 
@@ -863,6 +890,8 @@ That is generous for one company's task tracker. Watch the database's CPU and me
 | AI providers and repositories | which providers, accounts and repositories agents may use | a policy decision, owned outside this design |
 | Mail sending | SES SMTP with a scoped IAM user; or SES Mail Manager's SMTP ingress | SES SMTP, unless policy forbids long-lived IAM keys |
 | Database | Multi-AZ DB instance; Multi-AZ DB cluster; Aurora | Multi-AZ DB instance |
+| Egress for Slack | Network Firewall in this VPC with a Slack-only allowlist; or central filtered egress the company already runs | the firewall in one connector zone, unless central egress exists |
+| Chat integration | Slack; other platforms, each with its own domains on the allowlist | Slack, one Slack app per agent |
 
 ## References
 

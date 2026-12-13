@@ -13,6 +13,15 @@ replaces them.
   designs for AWS, one on EKS with this fork's Helm chart, one on ECS with
   Fargate behind Zscaler Private Access. Diagrams in `docs/assets/production/`.
 
+### Changed
+
+- Both production designs turn on the Slack integration: AWS Network Firewall
+  in one Availability Zone passes HTTPS to `slack.com` and its subdomains and
+  nothing else, AWS traffic stays on the VPC endpoints, and
+  `MULTICA_SLACK_SECRET_KEY` joins the app secret. Baselines rise to about
+  $1,157 (EKS) and $1,142 (ECS, which reuses an App Connector NAT gateway) a
+  month. The diagrams do not show the firewall yet.
+
 ## v0.15.0-paswolf.3 — base `v0.15.0`
 
 ### Changed
