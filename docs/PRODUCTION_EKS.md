@@ -14,14 +14,14 @@ Multica runs on a dedicated Amazon EKS cluster in one region across three Availa
 
 The design rests on six choices:
 
-- **No route to the internet.** The VPC has no NAT gateway; nodes and pods reach AWS only through VPC endpoints. The fork already turns off telemetry, product analytics, VCS integration and the community theme store; with no route out, nothing can leave even if a setting regresses. This costs about $175 a month more than NAT gateways.
+- **No general route to the internet.** Nodes and pods reach AWS only through VPC endpoints. The one way out is HTTPS to Slack, for Multica's Slack integration: AWS Network Firewall passes only Slack's domains, then a NAT gateway. The fork already turns off telemetry, product analytics, VCS integration and the community theme store; anything else that tries to leave is dropped at the firewall, even if a setting regresses. The endpoints cost about $175 a month more than NAT gateways would; the Slack path adds about $292.
 - **One hostname, one load balancer.** Terraform owns the Application Load Balancer, its certificate, the WAF web ACL and the DNS record. Inside the cluster, the AWS Load Balancer Controller only registers pod IPs as targets. WebSocket paths go straight to the backend; every other path goes to the frontend.
 - **Direct database connections.** There is no RDS Proxy or PgBouncer in front of the database: Multica holds session-level advisory locks for migrations and background jobs, which a transaction pooler breaks and RDS Proxy pins.
 - **Plain EKS building blocks.** EKS 1.37 runs a managed node group on Graviton (m8g) instances. Pods get AWS access through EKS Pod Identity, and the External Secrets Operator syncs credentials from Secrets Manager.
 - **Encrypted agent secrets.** Multica's built-in envelope encryption seals agent environment variables and MCP configs with data keys that a KMS key wraps.
 - **Login codes by email.** SES sends them from a DKIM-signed company subdomain, so nobody has to read codes out of pod logs.
 
-The fixed baseline is about **$865 a month** in us-east-1 at on-demand prices, before logs, data transfer and storage growth (see [Sizing and cost](#sizing-and-cost)). AWS facts and prices were checked on 12 December 2026.
+The fixed baseline is about **$1,157 a month** in us-east-1 at on-demand prices, $292 of it for the Slack path, before logs, data transfer and storage growth (see [Sizing and cost](#sizing-and-cost)). AWS facts and prices were checked on 12 December 2026, Network Firewall's on 13 December 2026.
 
 Four things to know before approving:
 
@@ -36,23 +36,27 @@ The decisions still open are listed under [Rollout plan and open decisions](#rol
 
 ![Multica on EKS: request path and AWS services](assets/production/eks-architecture.png)
 
-Browsers, the desktop app and agent daemons reach Multica only through the load balancer. The frontend proxies API calls to the backend. Only the backend talks to the database and Valkey; the backend, the nodes and the cluster add-ons reach AWS through the VPC endpoints, which sit in the private app subnets.
+_The diagram predates the Slack path: it does not show the Network Firewall endpoint and the NAT gateway described under [Network](#network)._
+
+Browsers, the desktop app and agent daemons reach Multica only through the load balancer. The frontend proxies API calls to the backend. Only the backend talks to the database and Valkey; the backend, the nodes and the cluster add-ons reach AWS through the VPC endpoints, which sit in the private app subnets. The backend's Slack connections leave through the firewall.
 
 ## Network
 
 **Region.** This design assumes us-east-1 (N. Virginia). Everything it uses is available there, including the SES SMTP endpoint. The SES SMTP VPC endpoint does not support use1-az2, use1-az3 or use1-az5, so build the VPC in use1-az1, use1-az4 and use1-az6. These are AZ IDs; each account maps them to its own AZ names.
 
-**VPC.** Take one VPC from the company's IP address plan, sized at least /16, that does not overlap the corporate network, so VPN or Transit Gateway routing works later. Use three Availability Zones, each with three subnet tiers:
+**VPC.** Take one VPC from the company's IP address plan, sized at least /16, that does not overlap the corporate network, so VPN or Transit Gateway routing works later. Use three Availability Zones, each with three subnet tiers, plus two small tiers in one zone for the Slack path:
 
 | Tier | Size per AZ (example) | Holds | Route to the internet |
 | --- | --- | --- | --- |
 | Public | /24 | ALB nodes; omit this tier if the ALB is internal | Internet gateway, inbound only |
-| Private app | /19 | EKS nodes, pods and the interface endpoints | None |
+| Egress | /28, one AZ | the NAT gateway for Slack | Internet gateway |
+| Firewall | /28, one AZ | the Network Firewall endpoint | the NAT gateway |
+| Private app | /19 | EKS nodes, pods and the interface endpoints | the firewall endpoint, which passes only Slack |
 | Private data | /24 | RDS and ElastiCache | None |
 
 The app tier is large because the VPC CNI gives every pod its own VPC address.
 
-**No NAT gateway.** Nothing in the cluster needs the internet, because each component reaches AWS through a VPC endpoint:
+**AWS through endpoints.** Nothing in the cluster needs the internet to reach AWS, because each component uses a VPC endpoint:
 
 - Nodes pull images from ECR (`ecr.api`, `ecr.dkr`, with layers served from S3).
 - The VPC CNI manages network interfaces through the EC2 API (`ec2`).
@@ -62,11 +66,11 @@ The app tier is large because the VPC CNI gives every pod its own VPC address.
 - The backend calls KMS (`kms`) and S3 (gateway endpoint) and sends mail through SES (`email-smtp`).
 - The CloudWatch Observability add-on writes logs (`logs`) and metrics (`monitoring`), and traces to X-Ray (`xray`) for Application Signals and OTLP, which its version 8 turns on by default ([CloudWatch interface endpoints](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/cloudwatch-and-interface-VPC.html)).
 
-The EKS guide [Deploy private clusters with limited internet access](https://docs.aws.amazon.com/eks/latest/userguide/private-clusters.html) lists the endpoints the cluster itself needs; `kms`, `secretsmanager` and `email-smtp` serve Multica and External Secrets. Turn on private DNS for every interface endpoint so the normal AWS hostnames resolve to it. A test deployment of the same fork already runs with the backend's egress limited to the database alone.
+The EKS guide [Deploy private clusters with limited internet access](https://docs.aws.amazon.com/eks/latest/userguide/private-clusters.html) lists the endpoints the cluster itself needs; `kms`, `secretsmanager` and `email-smtp` serve Multica and External Secrets. Turn on private DNS for every interface endpoint so the normal AWS hostnames resolve to it. A test deployment of the same fork already runs with the backend's egress limited to the database and a few named hosts.
 
 That makes 13 interface endpoints in 3 AZs. At $0.01 per endpoint per AZ per hour, they cost $285 **a month**, plus $0.01 per GB processed ([PrivateLink pricing](https://aws.amazon.com/privatelink/pricing/)). The S3 gateway endpoint is free. If the network team already runs shared endpoints in a central VPC, use those instead.
 
-Running without egress has these consequences, each handled later in this document:
+Running without general egress has these consequences, each handled later in this document:
 
 - **Every image must already be in ECR.** That covers Multica's images and also the add-on images: the Load Balancer Controller's comes from public ECR and External Secrets' from ghcr.io. Copy them in the release pipeline rather than relying on an ECR pull-through cache. AWS notes that a pull-through cache's first pull may need a route to the internet ([ECR pull-through cache](https://docs.aws.amazon.com/AmazonECR/latest/userguide/pull-through-cache.html)).
 - **The Load Balancer Controller runs with `enable-shield`, `enable-waf` and `enable-wafv2` set to false,** as the private-cluster guide says. Terraform attaches the WAF web ACL instead.
@@ -75,14 +79,24 @@ Running without egress has these consequences, each handled later in this docume
 - **Some optional features stay off because they need the internet:**
   - Google sign-in: the backend verifies the login with Google.
   - The server-side LLM assist.
-  - Chat-platform integrations.
+  - Chat-platform integrations other than Slack.
 
-  Turning any of them on means adding controlled egress.
+  Turning any of them on means adding its domains to the firewall's allowlist.
 - **If you set an S3 gateway endpoint policy, it must allow ECR's layer bucket** (`prod-us-east-1-starport-layer-bucket`) next to the attachments bucket.
 
-**Alternative: NAT with a firewall.** One NAT gateway per AZ costs $110 a month with its public IPv4 address ($0.045 plus $0.005 an hour each), plus $0.045 per GB ([VPC pricing](https://aws.amazon.com/vpc/pricing/)). That is $175 a month less than the endpoints. Paired with AWS Network Firewall, a domain allowlist can filter HTTPS by the server name in the TLS handshake (SNI). A client can fake that name; Network Firewall's resolved-IP validation (`AWS_ROUTE_53_RESOLVED_DOMAIN`) guards against it, but needs a Route 53 Resolver rule group and a firewall endpoint in each AZ ([Network Firewall domain lists](https://docs.aws.amazon.com/network-firewall/latest/developerguide/stateful-rule-groups-domain-names.html)). This is cheaper and leaves room for Google sign-in, but the boundary becomes a rule set that must be maintained rather than the absence of a route.
+**Egress for Slack.** Multica's Slack integration connects out to Slack over Socket Mode, so Slack needs no inbound path and no public Request URL. The backend needs HTTPS to `slack.com` (the Web API) and to its subdomains: the Socket Mode WebSockets (`wss-primary.slack.com`, `wss-backup.slack.com`) and file transfers (`files.slack.com`). Slack publishes no fixed address ranges for these, so the filter has to work on names, which network policies and security groups cannot do.
 
-**Flow logs.** Turn on VPC Flow Logs for the VPC. They are the evidence that the no-egress design holds, and the first place to look when a connection is refused.
+- **Route.** The private app subnets' default route points at the firewall endpoint in the firewall subnet. The firewall subnet routes to the NAT gateway in the egress subnet, and the egress subnet routes the app subnets' ranges back to the firewall endpoint, so both directions pass the firewall. The NAT gateway gets a subnet of its own because that return route must not apply to the ALB's subnets: it would send the ALB's traffic to the pods through the firewall.
+- **Rules.** One stateful domain-list rule group in allowlist mode, matching the TLS server name (SNI) and the HTTP Host header, lists `slack.com` and `.slack.com` (the leading dot covers every subdomain). Use strict rule order with a default action that drops established connections: the TLS handshake then reaches the rule group, and anything not on the list is refused. A default that drops every packet would stop connections before the server name is seen. A client can fake the server name; Network Firewall's resolved-IP validation (`AWS_ROUTE_53_RESOLVED_DOMAIN`) guards against that, but needs a Route 53 Resolver rule group ([Network Firewall domain lists](https://docs.aws.amazon.com/network-firewall/latest/developerguide/stateful-rule-groups-domain-names.html)).
+- **One Availability Zone.** Slack is not on Multica's critical path. If the firewall's zone fails, Slack messages wait until it is back, and the rest of Multica keeps working. Pods in the other two zones cross zones to reach the endpoint. A firewall endpoint in each zone would triple the hourly charge.
+- **AWS stays on the endpoints.** The allowlist names only Slack. Sending AWS traffic through the firewall instead would put AWS's service domains on the list and every image pull and S3 transfer under per-GB firewall charges.
+- **Cost.** The firewall endpoint costs $0.395 an hour, $288 a month, plus $0.065 per GB inspected ([Network Firewall pricing](https://aws.amazon.com/network-firewall/pricing/)). A NAT gateway chained to the firewall pays no hourly or processing charge of its own; its public IPv4 address still costs $0.005 an hour. Chat traffic is small, so the per-GB charges, the cross-zone transfer and the data transfer out stay minor next to the hourly charge.
+- **Logs.** Send the firewall's alert and flow logs to CloudWatch Logs. A refused connection shows up there with the server name it asked for.
+- **Several replicas.** Each Slack app holds one Socket Mode connection, on one backend pod at a time: the backend takes a lease on it in the database, so two replicas never receive the same event twice.
+
+If the network team already runs central inspected egress, for example a Transit Gateway to an inspection VPC, allowlist the Slack domains there and drop the firewall and NAT gateway from this VPC.
+
+**Flow logs.** Turn on VPC Flow Logs for the VPC. With the firewall's logs, they are the evidence that only Slack traffic leaves, and the first place to look when a connection is refused.
 
 ## Security groups and network policies
 
@@ -105,7 +119,7 @@ Restrict the `alb` group's outbound rules to `nodes` on 3000 and 8080. Pods shar
 
 - **A default policy** that denies all ingress and egress, except DNS to the CoreDNS pods (`k8s-app: kube-dns` in `kube-system`) on port 53, UDP and TCP.
 - **Frontend:** ingress on 3000 from the ALB's subnets, and egress on 8080 to the backend pods.
-- **Backend:** ingress on 8080 from the ALB's subnets and from the frontend pods. Egress goes to the data subnets on 5432, 6379 and 6380, and to any address on 443 and 465. With no NAT gateway, the only things that answer on 443 and 465 are the interface endpoints and S3 through the gateway endpoint.
+- **Backend:** ingress on 8080 from the ALB's subnets and from the frontend pods. Egress goes to the data subnets on 5432, 6379 and 6380, and to any address on 443 and 465. What answers there is the interface endpoints, S3 through the gateway endpoint and, through the firewall, Slack and nothing else.
 - **AWS credentials:** every pod that uses Pod Identity also needs egress to the Pod Identity agent on its node, `169.254.170.23` on TCP port 80 ([agent network policies](https://docs.aws.amazon.com/eks/latest/userguide/agents-network-policies.html)). Without it, the backend gets no AWS credentials: S3 and KMS calls fail, and once a data key exists the backend does not start.
 - **Key service:** egress to the data subnets on 5432, to the Pod Identity agent, and to any address on 443.
 
@@ -136,7 +150,7 @@ spec:
       ports: [{port: 5432, protocol: TCP}, {port: 6379, protocol: TCP}, {port: 6380, protocol: TCP}]
     - to: [{ipBlock: {cidr: 169.254.170.23/32}}]  # EKS Pod Identity agent
       ports: [{port: 80, protocol: TCP}]
-    - to: [{ipBlock: {cidr: 0.0.0.0/0}}]       # endpoints and S3 only: no NAT
+    - to: [{ipBlock: {cidr: 0.0.0.0/0}}]       # endpoints, S3, and Slack through the firewall
       ports: [{port: 443, protocol: TCP}, {port: 465, protocol: TCP}]
 ```
 
@@ -144,7 +158,7 @@ For an internal ALB, replace the ALB subnets with the private subnets the ALB li
 
 The VPC CNI's implementation has documented limits:
 
-- **A new pod starts without enforcement.** In the default standard mode, its traffic is allowed until its policies are programmed. Strict mode starts pods denied, but then every pod, CoreDNS included, needs explicit policies. An AWS re:Post article sets it through the add-on configuration, `{"enableNetworkPolicy": "true", "env": {"NETWORK_POLICY_ENFORCING_MODE": "strict"}}` ([re:Post](https://repost.aws/articles/ARq5x53--OSPihwF3Y8C50wg/troubleshooting-kubernetes-network-policies-enforcing-policies-in-amazon-eks)); test it in the pilot. With no route out of the VPC, the gap only matters for traffic inside the VPC.
+- **A new pod starts without enforcement.** In the default standard mode, its traffic is allowed until its policies are programmed. Strict mode starts pods denied, but then every pod, CoreDNS included, needs explicit policies. An AWS re:Post article sets it through the add-on configuration, `{"enableNetworkPolicy": "true", "env": {"NETWORK_POLICY_ENFORCING_MODE": "strict"}}` ([re:Post](https://repost.aws/articles/ARq5x53--OSPihwF3Y8C50wg/troubleshooting-kubernetes-network-policies-enforcing-policies-in-amazon-eks)); test it in the pilot. Traffic leaving the VPC still meets the firewall, so the gap matters mostly inside the VPC.
 - **A Service's port must equal its container port.** Multica's Services already do this (3000 and 8080).
 - **Rules that select a Service by pod labels need matching Service selectors.** The Service's selector must contain every label in the policy's `podSelector`, which holds for the labels used above.
 - **There are no domain-name (FQDN) rules on standard clusters.** They exist only on EKS Auto Mode.
@@ -359,6 +373,7 @@ After that:
 - `JWT_SECRET`
 - `SMTP_USERNAME` and `SMTP_PASSWORD`
 - `REDIS_URL`
+- `MULTICA_SLACK_SECRET_KEY`: a base64-encoded 32-byte key (`openssl rand -base64 32`) that encrypts the Slack tokens Multica stores. Without it the Slack integration is off. Replacing or losing it makes every connected Slack app unreadable; to rotate it, deploy the old key as `MULTICA_SLACK_SECRET_KEY_PREVIOUS` and re-seal the stored rows with upstream's `rekey_secrets` command.
 
 It is encrypted with `multica-secrets`, as is `multica/prod/key-service`, the key service's connection string. RDS keeps the master password in its own managed secret. Each of these three secrets costs $0.40 a month.
 
@@ -626,7 +641,7 @@ spec:
         SMTP_PORT: "465"
         SMTP_FROM_EMAIL: noreply@notify.example.com
   dataFrom:
-    - extract: {key: multica/prod/app}   # DATABASE_URL, JWT_SECRET, SMTP_USERNAME, SMTP_PASSWORD, REDIS_URL
+    - extract: {key: multica/prod/app}   # DATABASE_URL, JWT_SECRET, SMTP_*, REDIS_URL, MULTICA_SLACK_SECRET_KEY
 ```
 
 The store it refers to is a `ClusterSecretStore` named `aws-secrets-manager` with `provider.aws` (service `SecretsManager`, region `us-east-1`) and no `auth` section. That way it uses the controller's Pod Identity.
@@ -715,6 +730,7 @@ The chart already uses `/healthz` for the start-up and readiness probes and `/he
 | Failure | Effect | Recovery |
 | --- | --- | --- |
 | A node or an Availability Zone | Pods in other zones keep serving; RDS fails over in typically 60 to 120 seconds | Automatic; pgx reconnects |
+| The Slack firewall's zone, its firewall endpoint or its NAT gateway | Slack messages wait; the rest of Multica keeps working | Automatic when it returns; each Slack app reconnects |
 | Valkey unavailable | Login requests fail with 503; live updates stop crossing pods | Automatic when Valkey returns |
 | KMS key disabled or its policy broken | Backend pods refuse to start once data keys exist; RDS becomes inaccessible after 2 hours | Re-enable the key or fix the policy |
 | A release that misbehaves | Depends on the release | Restore the snapshot taken before the upgrade |
@@ -722,7 +738,7 @@ The chart already uses `/healthz` for the start-up and readiness probes and `/he
 
 ## Security and privacy
 
-**Nothing leaves on its own.** The VPC has no route to the internet. On top of that, the fork's published chart turns off everything upstream Multica would send out:
+**Nothing leaves on its own, except to Slack.** The VPC's only way out is the firewall, which passes HTTPS to Slack and nothing else. On top of that, the fork's published chart turns off everything upstream Multica would send out:
 
 - self-host telemetry (`DO_NOT_TRACK=1`);
 - product analytics (`ANALYTICS_DISABLED=true`);
@@ -730,6 +746,8 @@ The chart already uses `/healthz` for the start-up and readiness probes and `/he
 - the community theme store.
 
 From release v0.15.0-paswolf.3 on, its release recipe refuses to publish a chart that lacks any of these. The server-side LLM assist stays inert until someone configures a key.
+
+**What goes to Slack.** Messages addressed to a Multica bot, the agent's replies and progress, and files exchanged in those conversations. When someone @-mentions the bot in a thread, Multica reads the thread's recent messages from Slack as context. Each agent gets its own Slack app, created from the manifest in Multica's Slack guide in the company's Slack workspace; its tokens are stored encrypted with `MULTICA_SLACK_SECRET_KEY`. A Slack user must first link their Slack account to their Multica account through a link to Multica's own address, so only people who can reach Multica can use the bot, and every message is checked against their workspace membership.
 
 **But the agents run elsewhere.** Users connect Multica to AI coding tools through a daemon on their own machines. The issues, comments and repository context those agents work on go to whichever AI provider the user's tool is set up with. The server never calls those providers. Deciding which providers and accounts are approved, and which repositories may be connected, is a policy decision that belongs next to this design.
 
@@ -785,7 +803,7 @@ The one plaintext hop is ALB to pod inside the private subnets. The chart has no
 
 That is generous for one company's task tracker. Watch the database's CPU and memory and the pods' usage during the pilot before changing anything. The backend scales out by adding replicas, which Valkey and S3 already support.
 
-**Monthly baseline** (us-east-1, on-demand, 730 hours). Prices come from the AWS Price List published 3 to 11 December 2026 and AWS's on-demand EC2 price data, read on 12 December 2026.
+**Monthly baseline** (us-east-1, on-demand, 730 hours). Prices come from the AWS Price List published 3 to 11 December 2026 and AWS's on-demand EC2 price data, read on 12 December 2026, and from the Network Firewall pricing page, read on 13 December 2026.
 
 | Item | Rate | Per month |
 | --- | --- | --- |
@@ -799,7 +817,9 @@ That is generous for one company's task tracker. Watch the database's CPU and me
 | ElastiCache Serverless for Valkey | 100 MB minimum at $0.084 per GB-hour; $0.0023 per million ECPUs | $6.13 + ECPUs |
 | KMS: 4 keys | $1 per key, rising to $3 after the second yearly rotation | $4.00 |
 | Secrets Manager: 3 secrets | $0.40 per secret | $1.20 |
-| **Total** |  | **$865** |
+| Network Firewall endpoint for Slack, 1 AZ | $0.395 an hour; $0.065 per GB | $288.35 + data |
+| NAT gateway for Slack | hourly and processing charges waived with the firewall; public IPv4 $0.005 an hour | $3.65 |
+| **Total** |  | **$1,157** |
 
 **Not included, because each depends on usage:**
 
@@ -807,15 +827,17 @@ That is generous for one company's task tracker. Watch the database's CPU and me
 - node root volumes;
 - data transfer;
 - S3 storage, at $0.023 per GB-month;
+- firewall inspection, at $0.065 per GB of Slack traffic;
 - SES, at $0.10 to $0.16 per 1,000 emails, depending on the pricing plan;
 - backup storage beyond what RDS includes;
 - the Route 53 hosted zone;
 - Database Insights Advanced, if chosen;
 - public IPv4 addresses, if the ALB is internet-facing: about $11 a month.
 
-**Where the money goes.** Three lines make up 87% of the baseline: the VPC endpoints ($285), the database ($268 with storage) and the nodes ($197).
+**Where the money goes.** Four lines make up 90% of the baseline: the firewall endpoint ($288), the VPC endpoints ($285), the database ($268 with storage) and the nodes ($197).
 
-- **Endpoints:** the endpoints are the price of having no internet route. NAT gateways would cost $110 instead, with their public IPv4 addresses, plus $0.045 per GB, and a Network Firewall on top would add its own charge (not priced here).
+- **Firewall:** the price of Slack. Central egress the network team already runs would avoid it (see [Network](#network)).
+- **Endpoints:** the price of keeping AWS traffic off the internet. NAT gateways in every zone would cost $110 instead, with their public IPv4 addresses, plus $0.045 per GB. But AWS traffic would then depend on the firewall, which would need an endpoint in every zone and AWS's domains on its allowlist.
 - **Nodes and database:** both fall with commitments, through a Compute Savings Plan for the nodes and Reserved Instances for the database. Price those after the pilot has shown the real size.
 
 ## Rollout plan and open decisions
@@ -825,6 +847,7 @@ That is generous for one company's task tracker. Watch the database's CPU and me
 1. **Decide and start the long lead items.** Settle the open decisions below. Make sure fork release v0.15.0-paswolf.3 or later is published. Create the SES domain identity and request production access at once; AWS takes up to 96 hours to answer.
 2. **Foundations (Terraform).** Build the following:
    - the VPC, subnets, VPC endpoints and Flow Logs;
+   - the Network Firewall with its Slack rule group and logs, the NAT gateway, and the routes between them;
    - the KMS keys;
    - the Route 53 records and the ACM certificate;
    - the ALB with its target groups and listeners, and the WAF web ACL with its rules in Count mode;
@@ -848,6 +871,7 @@ That is generous for one company's task tracker. Watch the database's CPU and me
    - Turn on agent-secret encryption: create the key service's database role, add the first data key with the backend-role check, run `encrypt`, then `status`.
    - Set up the alarms and run a first restore drill.
 7. **Pilot.** Limit access to one team with `ACCESS_ALLOWED_EMAILS`. Then review the WAF logs and switch the rules to Block, check sizing, and widen `ACCESS_ALLOWED_EMAILS` to `*@example.com`.
+8. **Slack.** If the company's Slack workspace requires admin approval for apps, get it for the pilot agents' apps. Create one Slack app per agent from the manifest in Multica's Slack guide, and connect it under the agent's **Messaging** section.
 
 **To confirm in the pilot.** Each of these is marked untested earlier in this document:
 
@@ -855,6 +879,7 @@ That is generous for one company's task tracker. Watch the database's CPU and me
 - Whether the VPC CNI add-on accepts the strict network-policy mode.
 - The backend runs as a non-root user.
 - No WAF false positives with the size rule overridden.
+- A Slack app connects and answers a DM through the firewall, and a request from a backend pod to any other site is refused and appears in the firewall's logs.
 
 **Open decisions.**
 
@@ -862,9 +887,10 @@ That is generous for one company's task tracker. Watch the database's CPU and me
 | --- | --- | --- |
 | Region | us-east-1 | Any region with an SES SMTP endpoint |
 | Who can reach Multica | Internal ALB, if every user and daemon is on the VPN | Internet-facing ALB with WAF and the company-only access list |
-| Egress | None: VPC endpoints only | NAT gateways with a Network Firewall allowlist; required for Google sign-in, the LLM assist and chat integrations |
+| Egress | VPC endpoints for AWS; Network Firewall with a Slack-only allowlist and a NAT gateway, in one AZ | The company's central inspected egress, if there is one; or the firewall in every AZ, for a Slack path that survives a zone failure |
+| Chat integration | Slack, one Slack app per agent | Other platforms need their own domains on the allowlist |
 | Database | RDS Multi-AZ DB instance | Multi-AZ DB cluster or Aurora, for faster failover |
-| Sign-in | Email codes through SES | Google sign-in (needs egress); Multica offers no SAML or OIDC |
+| Sign-in | Email codes through SES | Google sign-in (needs Google's domains on the allowlist); Multica offers no SAML or OIDC |
 | Region-level recovery | Backup copies in a second region and a multi-Region key for agent secrets | A warm standby in the second region (not designed here) |
 | SMTP credentials | A scoped IAM user for SES SMTP | SES Mail Manager's authenticated SMTP endpoint |
 | Attachment downloads | Streamed by the backend (`proxy`) | CloudFront signed URLs |
