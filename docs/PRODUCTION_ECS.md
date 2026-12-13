@@ -23,6 +23,8 @@ The design rests on six choices:
 
 The fixed baseline is about **$1,142 a month** in us-east-1 at on-demand prices, before logs, data transfer and storage growth; $337 of it is the AWS side of ZPA and $256 the Slack path (see Sizing and cost). AWS and Zscaler facts and prices were checked on 12 December 2026, Network Firewall's on 13 December 2026.
 
+A lean variant (see Lean variant) costs about **$465 a month**, $337 of it still ZPA's AWS side. It runs one task per service and a single-AZ database. AWS and Slack traffic leaves through the App Connectors' NAT gateways, filtered by name with Route 53 Resolver DNS Firewall instead of a firewall. It keeps the ZPA path and Multica's own protections. It gives up two things: surviving the loss of the database's zone without a manual restore, and filtering connections rather than just lookups. For about $514, a Multi-AZ database brings back the first.
+
 Four things to know before approving:
 
 - **Upgrades cause a short outage.** Each upgrade stops the backend completely before the new release starts, so service is interrupted briefly while migrations run; a failed upgrade leaves the backend down until someone acts. Migrations are one-way: rolling back a release means restoring a snapshot.
@@ -51,6 +53,7 @@ This document follows the companion EKS design section by section. Two things ch
 | User access | ALB internal or internet-facing, an open decision | internal ALB, reachable only through ZPA |
 | Egress | VPC endpoints for AWS; Slack through Network Firewall and its own NAT gateway | VPC endpoints for AWS; Slack through Network Firewall and an App Connector NAT gateway; otherwise NAT only for the App Connectors |
 | Monthly baseline | $1,157 | $1,142, of which $337 is ZPA's AWS side |
+| Lean variant | $245 | $465, of which $337 is ZPA's AWS side |
 
 **What ECS gives up.**
 
@@ -834,7 +837,123 @@ That is generous for one company's task tracker. Watch the database's CPU and me
 - **Database:** Reserved Instances lower it. Price them after the pilot has shown the real size.
 - **Fargate:** a Compute Savings Plan lowers it. Fargate Spot, which supports Graviton, could run the frontend for less; never the backend, whose restarts run migrations and drop every WebSocket.
 
-**Compared with EKS.** The EKS design costs $1,157 a month on nearly the same basis, without ZPA; it leaves out its node disks and the hosted zone, a few dollars a month. ECS removes the control plane ($73) and the nodes ($197, replaced by $87 of Fargate), needs 7 interface endpoints instead of 13, and 2 WAF rules instead of 4. ZPA adds the App Connectors and their NAT gateways. Both designs run the same Slack firewall; here it reuses a connector's NAT gateway. The two baselines end up within $16 of each other; without the App Connectors, ECS is about $316 cheaper.
+**Compared with EKS.** The EKS design costs $1,157 a month on nearly the same basis, without ZPA; it leaves out its node disks and the hosted zone, a few dollars a month. ECS removes the control plane ($73) and the nodes ($197, replaced by $87 of Fargate), needs 7 interface endpoints instead of 13, and 2 WAF rules instead of 4. ZPA adds the App Connectors and their NAT gateways. Both designs run the same Slack firewall; here it reuses a connector's NAT gateway. The two baselines end up within $16 of each other; without the App Connectors, ECS is about $316 cheaper. The lean variants below cost $245 on EKS and $465 here, of which $337 is ZPA's AWS side; without App Connectors of its own, the ECS lean variant costs about $164.
+
+## Lean variant
+
+Apart from ZPA, most of the $1,142 buys three things: surviving the loss of a zone without anyone stepping in, AWS traffic that never crosses the internet, and outbound connections filtered at a firewall. A task tracker can start without them. The lean variant drops them and keeps the access path through ZPA unchanged. It also keeps every protection Multica itself relies on:
+
+- the private database, reached over verified TLS;
+- agent secrets sealed under KMS;
+- login codes through SES;
+- attachments in a private bucket;
+- the WAF and the company-only access list;
+- the privacy settings in the task definition.
+
+It costs about **$465 a month**, of which $337 is the App Connectors and their NAT gateways.
+
+**What changes.** Everything not in this table stays as described above.
+
+| Part | Full design | Lean variant |
+| --- | --- | --- |
+| Availability Zones | three | two: the connector zones |
+| Multica | two backend tasks and two frontend tasks | one of each, same sizes |
+| Realtime fan-out | ElastiCache Serverless for Valkey | none: with one backend task, Multica relays events in memory |
+| Database | db.m8g.large, Multi-AZ, 100 GiB | db.t4g.medium (2 vCPU, 4 GiB, burstable), Single-AZ, 20 GiB |
+| Route to AWS | 7 interface endpoints | the App Connectors' NAT gateway in each zone; S3 still through the free gateway endpoint |
+| Outbound filter | Network Firewall, passing only Slack | Route 53 Resolver DNS Firewall, answering only for listed names |
+
+**One backend task, no Valkey.** Leave `REDIS_URL` out of `multica/prod/app` and `REDIS_CLUSTER_MODE` out of the task definition. The backend then logs `realtime: REDIS_URL is unset — using in-memory hub (single-node mode)` and keeps the login rate limits in memory, still at 60 and 120 a minute per App Connector. Slack's connection lease stays in the database either way. Both services run one task. The pipeline still scales the backend to zero before it deploys. The frontend's rolling update still starts the new task before stopping the old one, so frontend deployments cause no outage. A second backend task later needs Valkey back first.
+
+**Database.**
+
+- **Size:** db.t4g.medium in one zone, with storage autoscaling from 20 GiB. RDS runs db.t4g instances in Unlimited mode, so bursts beyond the baseline cost extra. Watch `CPUUtilization` and `CPUCreditBalance`. If the CPU stays high, db.m8g.large in one zone costs $75.19 a month more.
+- **Unchanged:** backups, point-in-time restore, encryption, TLS and deletion protection.
+- **The trade:** if its zone fails, the database is down until the zone returns. The alternative is a manual restore of the latest point in time into the other zone, followed by updating `DATABASE_URL` in `multica/prod/app` and redeploying the backend. Maintenance that needs a restart also takes the database offline in its weekly window, which a Multi-AZ instance shortens to a failover.
+
+**Network.** Build only the two connector zones. Each holds the public, connector, app and data tiers, but no firewall tier. Each app subnet routes to the NAT gateway in its own zone, so the route out survives the loss of either zone.
+
+- **Gateway endpoint.** The S3 gateway endpoint stays, so ECR's image layers and the attachments skip the NAT gateways' per-GB charge.
+- **The rest of AWS.** Everything that used an interface endpoint now reaches AWS's public endpoints through the NAT gateways, over TLS as before: ECR, CloudWatch Logs, Secrets Manager, KMS, ECS Exec's `ssmmessages`, and SES SMTP on port 465.
+- **Security groups.** `multica-endpoints` and `multica-valkey` go away. `multica-web`, `multica-backend` and `multica-key-service` get TCP 443 to the internet in place of their rules to the endpoints and the S3 prefix list: Fargate pulls the image, reads the secrets and writes the logs through each task's own interface. `multica-backend` also gets TCP 465 to the internet, for SES.
+
+**Filtering outbound traffic by name.** With routes to the NAT gateways, every task has a path out, and its security group keeps it to port 443, plus 465 for the backend. Route 53 Resolver DNS Firewall narrows the path by name: the VPC's resolver answers only for listed domains and returns NXDOMAIN for everything else. One rule group, associated with the VPC:
+
+| Priority | Domain list | Action |
+| --- | --- | --- |
+| 100 | the allowlist below | ALLOW, with `FirewallDomainRedirectionAction` set to `TRUST_REDIRECTION_DOMAIN` |
+| 200 | `*` | BLOCK with NXDOMAIN; ALERT during the pilot |
+
+| Allowlist | Why |
+| --- | --- |
+| `amazonaws.com`, `*.amazonaws.com` | AWS's service endpoints, the ALB's and the database's own names |
+| `ec2.internal`, `*.ec2.internal` | the instances' own names in us-east-1 |
+| `multica.example.com` | the private hosted zone, which the App Connectors resolve |
+| `slack.com`, `*.slack.com` | the Slack integration |
+| Zscaler's App Connector domains, and the package repositories of the connectors' RHEL base | the App Connectors: the rule group covers the whole VPC |
+
+How the rule group behaves:
+
+- **Rule order.** DNS Firewall evaluates the rules by priority, lowest first. The catch-all `*` rule is what turns the list into an allowlist.
+- **CNAME chains.** By default, DNS Firewall checks every name in a CNAME chain against the list. Trusting the redirection on the allow rule spares listing the CDN names that Slack's and AWS's records point to ([rule settings](https://docs.aws.amazon.com/Route53/latest/APIReference/API_route53resolver_FirewallRule.html)).
+- **Failure mode.** Leave `FirewallFailOpen` disabled, the default: a query DNS Firewall cannot evaluate is refused.
+- **Protection against removal.** Turn on mutation protection for the association, so nobody removes it by accident.
+- **Pilot.** Run the catch-all as ALERT, with Resolver query logging to CloudWatch Logs. A Zscaler domain missing from the list would cut every user off, so keep ALERT through the pilot and at least one weekly connector update. Add what is legitimately missing, checked against the domains Zscaler publishes, then switch the catch-all to BLOCK.
+
+**What the name filter stops, and what it does not.**
+
+- **It stops lookups.** Every name not on the list fails to resolve: telemetry or update checks a future release might add, and data smuggled out in lookups of a foreign domain.
+- **It does not stop connections to a bare address.** A program that connects to a hard-coded IP address on port 443 never asks the resolver. The full design's firewall refuses such connections; this filter never sees them.
+- **It does not narrow AWS.** The list must name all of `amazonaws.com`, because AWS traffic now leaves through the NAT gateways. That includes other accounts' S3 buckets and services in other regions. An S3 gateway endpoint policy that allows only the attachments bucket and ECR's layer bucket closes this for S3 in us-east-1.
+
+**Failures that change.**
+
+| Failure | Effect | Recovery |
+| --- | --- | --- |
+| The backend task or the frontend task | The API or the web UI stops; live connections drop | Automatic: ECS starts a replacement, which serves once the ALB sees it healthy |
+| The zone without the database | Its task stops; ZPA uses the other App Connector | Automatic: ECS starts a replacement in the other zone |
+| The database's zone | Multica is down | Wait for the zone, or restore the database into the other zone, update `DATABASE_URL` and redeploy the backend; plan for an hour or more |
+
+**Monthly baseline** (us-east-1, on-demand, 730 hours). Rates that also appear under Sizing and cost come from there. The new lines come from the AWS Price List, published 10 and 11 December 2026 and read on 13 December 2026.
+
+| Item | Rate | Per month |
+| --- | --- | --- |
+| ECS orchestration | no charge | $0.00 |
+| Fargate, backend: 1 task of 1 vCPU and 2 GB, ARM | $0.03238 per vCPU-hour + $0.00356 per GB-hour | $28.84 |
+| Fargate, frontend: 1 task of 0.5 vCPU and 1 GB, ARM | the same rates | $14.42 |
+| RDS db.t4g.medium, Single-AZ instance | $0.065 an hour | $47.45 |
+| RDS storage: 20 GiB gp3, Single-AZ | $0.115 per GB-month | $2.30 |
+| ALB, assuming 1 LCU | $0.0225 an hour + $0.008 per LCU-hour | $22.27 |
+| WAF: web ACL and 2 rules, until 31 January 2027 | $5 + 2 × $1; $0.60 per million requests | $7.00 + requests |
+| NAT gateways: 2, with their public IPv4 addresses | $0.045 + $0.005 an hour each; $0.045 per GB | $73.00 + data |
+| App Connectors: 2 × m5a.xlarge | $0.172 an hour each (Linux rate; $0.230 if billed as RHEL) | $251.12 |
+| App Connector disks: 2 × 80 GB gp3 | $0.08 per GB-month | $12.80 |
+| KMS: 4 keys | $1 per key, rising to $3 after the second yearly rotation | $4.00 |
+| Secrets Manager: 3 secrets | $0.40 per secret | $1.20 |
+| Route 53 private hosted zone | $0.50 per zone | $0.50 |
+| Route 53 Resolver DNS Firewall | $0.0005 per listed domain; $0.60 per million queries | under $0.01 + queries |
+| **Total** |  | **$465** |
+
+The usage-based charges listed under Sizing and cost still apply, except those of the endpoints and the firewall. In their place, the NAT gateways charge $0.045 per GB for AWS traffic other than S3, and the query logs add to CloudWatch Logs. Without App Connectors of its own, the lean variant would cost about $164 a month: one NAT gateway for the tasks instead of the connectors and their two.
+
+**Adding back.** Each row can be added on its own:
+
+| Addition | What it buys | Per month |
+| --- | --- | --- |
+| Multi-AZ database (db.t4g.medium, 20 GiB) | failover in typically 60 to 120 seconds instead of a manual restore; shorter maintenance | +$49.02 |
+| A second backend task and ElastiCache Serverless for Valkey | the API stays up when one task fails | +$34.97 |
+| A second frontend task | the web UI stays up when one task fails | +$14.42 |
+| db.m8g.large instead of db.t4g.medium | steady CPU without burst charges | +$75.19 |
+| The full design's network: interface endpoints in both zones and the Slack firewall, which waives one NAT gateway's hourly charge | AWS traffic off the internet; outbound connections filtered, not just lookups | +$357.70 |
+
+With the first row, at about $514, losing either zone costs minutes rather than a restore. That is where the lean variant should go once Multica is something people cannot work without.
+
+**Rollout.** The steps under Rollout plan and open decisions apply with these differences:
+
+- **Foundations:** build the two connector zones only. Create no interface endpoints, no Network Firewall and no firewall tier, and route each app subnet to its zone's NAT gateway. Add the DNS Firewall rule group with the catch-all on ALERT, and Resolver query logging.
+- **Data services:** RDS on db.t4g.medium in one zone; no ElastiCache.
+- **Multica:** both services with one task, no Redis settings, and the security groups above.
+- **Pilot:** review the query logs, the App Connectors' included, through at least one weekly connector update, then switch the catch-all to BLOCK. Confirm that a lookup of an unlisted name from the backend task (through ECS Exec) returns NXDOMAIN, and that a Slack DM still gets an answer.
 
 ## Rollout plan and open decisions
 
@@ -884,6 +1003,7 @@ That is generous for one company's task tracker. Watch the database's CPU and me
 
 | Decision | Options | Recommendation |
 | --- | --- | --- |
+| Full design or lean variant | the full design, about $1,142 a month; or the lean variant, about $465 | the lean variant; add the Multi-AZ database, about $514, once teams depend on Multica |
 | App Connectors | a dedicated pair in this VPC; or existing connectors in an AWS network this VPC joins | a dedicated pair, unless such a network already exists and the network team runs it |
 | Agent daemons on servers | laptops only; or Zscaler Cloud Connector or Branch Connector for build machines and cloud development hosts | laptops only for the pilot; decide on Cloud Connector once teams ask for agents on servers |
 | Region-level recovery | restore within us-east-1 only; or a second region with a multi-Region KMS key, copied backups and a replicated bucket | decide before creating `multica-data-keys`, because a key cannot become multi-Region later |

@@ -23,6 +23,8 @@ The design rests on six choices:
 
 The fixed baseline is about **$1,157 a month** in us-east-1 at on-demand prices, $292 of it for the Slack path, before logs, data transfer and storage growth (see [Sizing and cost](#sizing-and-cost)). AWS facts and prices were checked on 12 December 2026, Network Firewall's on 13 December 2026.
 
+A [lean variant](#lean-variant) costs about **$245 a month**. It runs one backend pod on two small nodes and a single-AZ database. AWS and Slack traffic leaves through a NAT gateway, filtered by name with Route 53 Resolver DNS Firewall instead of a firewall. It keeps Multica's own protections. It gives up two things: surviving the loss of the database's zone without a manual restore, and filtering connections rather than just lookups. For about $330, a Multi-AZ database and a second NAT gateway bring back the first.
+
 Four things to know before approving:
 
 - **Upgrades cause a short outage.** The chart replaces every backend pod at once, so each Multica upgrade briefly interrupts service while migrations run. Database migrations are one-way: rolling back a release means restoring a snapshot.
@@ -840,6 +842,127 @@ That is generous for one company's task tracker. Watch the database's CPU and me
 - **Endpoints:** the price of keeping AWS traffic off the internet. NAT gateways in every zone would cost $110 instead, with their public IPv4 addresses, plus $0.045 per GB. But AWS traffic would then depend on the firewall, which would need an endpoint in every zone and AWS's domains on its allowlist.
 - **Nodes and database:** both fall with commitments, through a Compute Savings Plan for the nodes and Reserved Instances for the database. Price those after the pilot has shown the real size.
 
+## Lean variant
+
+Most of the $1,157 buys three things: surviving the loss of a zone without anyone stepping in, AWS traffic that never crosses the internet, and outbound connections filtered at a firewall. A task tracker can start without them. The lean variant drops them and keeps every protection Multica itself relies on:
+
+- the private database, reached over verified TLS;
+- agent secrets sealed under KMS;
+- login codes through SES;
+- attachments in a private bucket;
+- the WAF and the company-only access list;
+- the fork's privacy defaults.
+
+It costs about **$245 a month**.
+
+**What changes.** Everything not in this table stays as described above.
+
+| Part | Full design | Lean variant |
+| --- | --- | --- |
+| Availability Zones | three | two, the minimum for EKS, the ALB and an RDS subnet group |
+| Nodes | three m8g.large | two t4g.medium (2 vCPU, 4 GiB, burstable), one per zone |
+| Multica | two backend and two frontend pods | one of each |
+| Realtime fan-out | ElastiCache Serverless for Valkey | none: with one backend pod, Multica relays events in memory |
+| Database | db.m8g.large, Multi-AZ, 100 GiB | db.t4g.medium (2 vCPU, 4 GiB, burstable), Single-AZ, 20 GiB |
+| Route to AWS | 13 interface endpoints | one NAT gateway; S3 still through the free gateway endpoint |
+| Outbound filter | Network Firewall, passing only Slack | Route 53 Resolver DNS Firewall, answering only for listed names |
+
+**One backend pod, no Valkey.** Leave `REDIS_URL` and `REDIS_CLUSTER_MODE` out of the secret and the `ExternalSecret`. The backend then logs `realtime: REDIS_URL is unset — using in-memory hub (single-node mode)` and keeps the login rate limits in memory; Slack's connection lease stays in the database either way. Make these changes as well:
+
+- **Chart values:** `backend.replicas: 1` and `frontend.replicas: 1`, without the anti-affinity.
+- **PodDisruptionBudgets:** leave them out. With one pod, `minAvailable: 1` would block every node drain.
+- **Backend network policy:** it loses the Valkey ports 6379 and 6380.
+
+A second backend pod later needs Valkey back first.
+
+**Nodes.** Two t4g.medium hold Multica's two pods and the add-ons; the VPC CNI allows 17 pods on each. T4g instances run in Unlimited mode by default, so sustained CPU above their baseline is billed as surplus credits. If the nodes stay busy, m8g.large, the full design's type, costs $65.52 a month each.
+
+**Database.**
+
+- **Size:** db.t4g.medium in one zone, with storage autoscaling from 20 GiB. RDS runs db.t4g instances in Unlimited mode, so bursts beyond the baseline cost extra. Watch `CPUUtilization` and `CPUCreditBalance`. If the CPU stays high, db.m8g.large in one zone costs $75.19 a month more.
+- **Unchanged:** backups, point-in-time restore, encryption, TLS and deletion protection.
+- **The trade:** if its zone fails, the database is down until the zone returns. The alternative is a manual restore of the latest point in time into the other zone, followed by pointing `DATABASE_URL` at the new instance's endpoint. Maintenance that needs a restart also takes the database offline in its weekly window, which a Multi-AZ instance shortens to a failover.
+
+**Network.** Use two zones, each with a public subnet (for the NAT gateway, and for the ALB if it is internet-facing), a private app subnet and a private data subnet. One NAT gateway sits in the public subnet of the database's zone, the primary zone, and both app subnets route to it.
+
+- **Gateway endpoint.** The S3 gateway endpoint stays, so ECR's image layers and the attachments skip the NAT gateway's per-GB charge.
+- **The rest of AWS.** Everything that used an interface endpoint now reaches AWS's public endpoints through the NAT gateway, over TLS as before: ECR, EKS, EC2, STS, Pod Identity, Elastic Load Balancing, Secrets Manager, KMS, CloudWatch, and SES SMTP on port 465.
+- **Images.** Keep copying every image into ECR, because the allowlist below names no other registry.
+- **Security groups.** The `endpoints` and `valkey` groups go away.
+
+**Filtering outbound traffic by name.** With a NAT gateway, every pod and node has a path out. The network policies still keep the backend to ports 443 and 465. Route 53 Resolver DNS Firewall narrows the path by name: the VPC's resolver answers only for listed domains and returns NXDOMAIN for everything else. One rule group, associated with the VPC:
+
+| Priority | Domain list | Action |
+| --- | --- | --- |
+| 100 | the allowlist below | ALLOW, with `FirewallDomainRedirectionAction` set to `TRUST_REDIRECTION_DOMAIN` |
+| 200 | `*` | BLOCK with NXDOMAIN; ALERT during the pilot |
+
+| Allowlist | Why |
+| --- | --- |
+| `amazonaws.com`, `*.amazonaws.com` | AWS's service endpoints and the database's own name |
+| `*.api.aws` | EKS Pod Identity (`eks-auth.us-east-1.api.aws`) |
+| `ec2.internal`, `*.ec2.internal` | the instances' own names in us-east-1 |
+| `slack.com`, `*.slack.com` | the Slack integration |
+
+How the rule group behaves:
+
+- **Rule order.** DNS Firewall evaluates the rules by priority, lowest first. The catch-all `*` rule is what turns the list into an allowlist.
+- **CNAME chains.** By default, DNS Firewall checks every name in a CNAME chain against the list. Trusting the redirection on the allow rule spares listing the CDN names that Slack's and AWS's records point to ([rule settings](https://docs.aws.amazon.com/Route53/latest/APIReference/API_route53resolver_FirewallRule.html)).
+- **Failure mode.** Leave `FirewallFailOpen` disabled, the default: a query DNS Firewall cannot evaluate is refused.
+- **Protection against removal.** Turn on mutation protection for the association, so nobody removes it by accident.
+- **Pilot.** Run the catch-all as ALERT, with Resolver query logging to CloudWatch Logs. Add what is legitimately missing, then switch the catch-all to BLOCK.
+
+**What the name filter stops, and what it does not.**
+
+- **It stops lookups.** Every name not on the list fails to resolve: telemetry or update checks a future release might add, and data smuggled out in lookups of a foreign domain.
+- **It does not stop connections to a bare address.** A program that connects to a hard-coded IP address on port 443 never asks the resolver. The full design's firewall refuses such connections; this filter never sees them.
+- **It does not narrow AWS.** The list must name all of `amazonaws.com`, because AWS traffic now leaves through the NAT gateway. That includes other accounts' S3 buckets and services in other regions. An S3 gateway endpoint policy that allows only the attachments bucket and ECR's layer bucket closes this for S3 in us-east-1.
+
+**Failures that change.**
+
+| Failure | Effect | Recovery |
+| --- | --- | --- |
+| The backend pod | The API stops and live connections drop. Kubernetes restarts a crashed pod at once; if its node fails, it moves the pod after about five minutes | Automatic |
+| The second zone | Its node's pods move to the node in the primary zone | Automatic, after about five minutes |
+| The primary zone | Multica is down: it holds the database and the NAT gateway | Wait for the zone, or restore the database into the other zone, update `DATABASE_URL`, and move the NAT gateway with Terraform; plan for an hour or more |
+
+**Monthly baseline** (us-east-1, on-demand, 730 hours). Rates that also appear under Sizing and cost come from there. The new lines come from the AWS Price List and AWS's on-demand EC2 price data, published 10 and 11 December 2026 and read on 13 December 2026.
+
+| Item | Rate | Per month |
+| --- | --- | --- |
+| EKS control plane, standard support | $0.10 an hour | $73.00 |
+| Nodes: 2 × t4g.medium | $0.0336 an hour each | $49.06 |
+| RDS db.t4g.medium, Single-AZ instance | $0.065 an hour | $47.45 |
+| RDS storage: 20 GiB gp3, Single-AZ | $0.115 per GB-month | $2.30 |
+| ALB, assuming 1 LCU | $0.0225 an hour + $0.008 per LCU-hour | $22.27 |
+| WAF: web ACL and 4 rules, until 31 January 2027 | $5 + 4 × $1; $0.60 per million requests | $9.00 + requests |
+| NAT gateway, with its public IPv4 address | $0.045 + $0.005 an hour; $0.045 per GB | $36.50 + data |
+| KMS: 4 keys | $1 per key, rising to $3 after the second yearly rotation | $4.00 |
+| Secrets Manager: 3 secrets | $0.40 per secret | $1.20 |
+| Route 53 Resolver DNS Firewall | $0.0005 per listed domain; $0.60 per million queries | under $0.01 + queries |
+| **Total** |  | **$245** |
+
+The usage-based charges listed under Sizing and cost still apply, except those of the endpoints and the firewall. In their place, the NAT gateway charges $0.045 per GB for AWS traffic other than S3, and the query logs add to CloudWatch Logs.
+
+**Adding back.** Each row can be added on its own:
+
+| Addition | What it buys | Per month |
+| --- | --- | --- |
+| Multi-AZ database (db.t4g.medium, 20 GiB) | failover in typically 60 to 120 seconds instead of a manual restore; shorter maintenance | +$49.02 |
+| A second NAT gateway, in the second zone | AWS, mail and Slack keep working when either zone fails | +$36.50 |
+| A second backend pod and ElastiCache Serverless for Valkey | the API stays up when one pod or node fails | +$6.13 |
+| db.m8g.large instead of db.t4g.medium | steady CPU without burst charges | +$75.19 |
+| The full design's network: interface endpoints in both zones and the Slack firewall, which waives the NAT gateway's hourly charge | AWS traffic off the internet; outbound connections filtered, not just lookups | +$445.30 |
+
+With the first two rows, at about $330, losing either zone costs minutes rather than a restore. That is where the lean variant should go once Multica is something people cannot work without.
+
+**Rollout.** The steps under [Rollout plan and open decisions](#rollout-plan-and-open-decisions) apply with these differences:
+
+- **Foundations:** build two zones. Create the NAT gateway and the S3 gateway endpoint, but no interface endpoints, no Network Firewall and no firewall NAT gateway. Add the DNS Firewall rule group with the catch-all on ALERT, and Resolver query logging.
+- **Data services:** RDS on db.t4g.medium in one zone; no ElastiCache.
+- **Multica:** chart values with one replica each and no Redis settings.
+- **Pilot:** review the query logs, then switch the catch-all to BLOCK. Confirm that a lookup of an unlisted name from a backend pod returns NXDOMAIN, and that a Slack DM still gets an answer.
+
 ## Rollout plan and open decisions
 
 **Order of work.** Each step only starts once the previous one is in place:
@@ -885,6 +1008,7 @@ That is generous for one company's task tracker. Watch the database's CPU and me
 
 | Decision | Recommendation | Alternative |
 | --- | --- | --- |
+| Full design or lean variant | The [lean variant](#lean-variant), about $245 a month; add the Multi-AZ database and a second NAT gateway, about $330, once teams depend on Multica | The full design, about $1,157, for AWS traffic off the internet and outbound connections filtered at a firewall |
 | Region | us-east-1 | Any region with an SES SMTP endpoint |
 | Who can reach Multica | Internal ALB, if every user and daemon is on the VPN | Internet-facing ALB with WAF and the company-only access list |
 | Egress | VPC endpoints for AWS; Network Firewall with a Slack-only allowlist and a NAT gateway, in one AZ | The company's central inspected egress, if there is one; or the firewall in every AZ, for a Slack path that survives a zone failure |
