@@ -3,6 +3,26 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
+signing_fixture=$(mktemp -d)
+trap 'rm -rf "$signing_fixture"' EXIT
+openssl genpkey -quiet -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$signing_fixture/key.pem"
+openssl pkey -in "$signing_fixture/key.pem" -pubout -out "$signing_fixture/public.pem"
+# Exercise real signature verification with a test-only trust root.
+awk -v key="$signing_fixture/public.pem" '
+  /^-----BEGIN PUBLIC KEY-----$/ {
+    while ((getline line < key) > 0) print line
+    block=1
+  }
+  !block { print }
+  /^-----END PUBLIC KEY-----$/ { block=0 }
+' "$ROOT_DIR/scripts/install.sh" >"$signing_fixture/install.sh"
+
+sign_sandbox_manifest() {
+  local tmp="$1"
+  openssl dgst -sha256 -sign "$signing_fixture/key.pem" \
+    -out "$tmp/checksums.txt.sig" "$tmp/checksums.txt"
+}
+
 # Build a self-contained sandbox with stub `curl` and a tarball that the
 # release-binary path will download. Each test supplies its own `brew` stub;
 # the fork installs from its own releases, so none of them may be reached.
@@ -20,11 +40,21 @@ STUB
   chmod +x "$payload_dir/multica"
   tar -czf "$tmp/multica.tar.gz" -C "$payload_dir" multica
 
+  local os arch hash
+  os=$(uname -s | tr '[:upper:]' '[:lower:]')
+  case "$(uname -m)" in
+    x86_64) arch=amd64 ;;
+    *) arch=arm64 ;;
+  esac
+  hash=$(openssl dgst -sha256 -r "$tmp/multica.tar.gz")
+  printf '%s  multica-cli-0.3.2-%s-%s.tar.gz\n' "${hash%% *}" "$os" "$arch" >"$tmp/checksums.txt"
+  sign_sandbox_manifest "$tmp"
+
   cat >"$stub_bin/curl" <<'STUB'
 #!/usr/bin/env bash
 for arg in "$@"; do
   case "$arg" in
-    http*) printf '%s\n' "$arg" >>"$MULTICA_TEST_CURL_LOG" ;;
+    http*) url="$arg"; printf '%s\n' "$arg" >>"$MULTICA_TEST_CURL_LOG" ;;
   esac
 done
 if [[ "$*" == *"-sI"* ]]; then
@@ -49,20 +79,29 @@ if [[ -z "$out" ]]; then
   echo "stub curl expected -o" >&2
   exit 2
 fi
-cp "$MULTICA_TEST_ARCHIVE" "$out"
+case "${url##*/}" in
+  checksums.txt|checksums.txt.sig) cp "$(dirname "$MULTICA_TEST_ARCHIVE")/${url##*/}" "$out" ;;
+  *) cp "$MULTICA_TEST_ARCHIVE" "$out" ;;
+esac
 STUB
   chmod +x "$stub_bin/curl"
+}
+
+_invoke_installer() {
+  local tmp="$1"
+  PATH="$tmp/stub-bin:$tmp/install-bin:/usr/bin:/bin" \
+    HOME="$tmp" \
+    MULTICA_BIN_DIR="$tmp/install-bin" \
+    MULTICA_TEST_ARCHIVE="$tmp/multica.tar.gz" \
+    MULTICA_TEST_CURL_LOG="$tmp/curl.log" \
+    bash "$signing_fixture/install.sh" >"$tmp/install.out" 2>"$tmp/install.err"
 }
 
 _run_installer() {
   local tmp="$1"
   local out="$tmp/install.out"
   local err="$tmp/install.err"
-  if ! PATH="$tmp/stub-bin:$tmp/install-bin:/usr/bin:/bin" \
-    MULTICA_BIN_DIR="$tmp/install-bin" \
-    MULTICA_TEST_ARCHIVE="$tmp/multica.tar.gz" \
-    MULTICA_TEST_CURL_LOG="$tmp/curl.log" \
-    bash "$ROOT_DIR/scripts/install.sh" >"$out" 2>"$err"; then
+  if ! _invoke_installer "$tmp"; then
     echo "install.sh exited non-zero" >&2
     cat "$out" >&2 || true
     cat "$err" >&2 || true
@@ -94,6 +133,7 @@ test_brew_on_path_is_not_used_for_install() {
   _setup_sandbox "$tmp"
   cat >"$tmp/stub-bin/brew" <<'STUB'
 #!/usr/bin/env bash
+[ "${1:-}" = list ] && exit 1
 echo "brew $* must not be called: upstream's tap installs upstream's CLI" >&2
 exit 99
 STUB
@@ -125,11 +165,7 @@ STUB
   printf '#!/usr/bin/env bash\necho "multica v0.3.1 (commit: test)"\n' >"$tmp/stub-bin/multica"
   chmod +x "$tmp/stub-bin/multica"
 
-  if PATH="$tmp/stub-bin:$tmp/install-bin:/usr/bin:/bin" \
-    MULTICA_BIN_DIR="$tmp/install-bin" \
-    MULTICA_TEST_ARCHIVE="$tmp/multica.tar.gz" \
-    MULTICA_TEST_CURL_LOG="$tmp/curl.log" \
-    bash "$ROOT_DIR/scripts/install.sh" >"$tmp/install.out" 2>"$tmp/install.err"; then
+  if _invoke_installer "$tmp"; then
     echo "installer must stop on an upstream Homebrew install" >&2
     return 1
   fi
@@ -140,6 +176,54 @@ STUB
     cat "$tmp/install.out" "$tmp/install.err" >&2 || true
     return 1
   fi
+}
+
+test_first_install_refuses_upstream_homebrew_package() {
+  local tmp
+  tmp="$(mktemp -d)"
+  trap 'rm -rf "$tmp"' RETURN
+
+  _setup_sandbox "$tmp"
+  printf '#!/usr/bin/env bash\n[[ "$1" == list ]]\n' >"$tmp/stub-bin/brew"
+  chmod +x "$tmp/stub-bin/brew"
+  if _invoke_installer "$tmp"; then
+    echo "expected refusal with an upstream Homebrew package outside PATH" >&2
+    return 1
+  fi
+  grep -q "brew uninstall multica-ai/tap/multica" "$tmp/install.err"
+  [[ ! -e "$tmp/install-bin/multica" ]]
+}
+
+test_installer_rejects_bad_release() {
+  local tmp label expected
+  tmp="$(mktemp -d)"
+  trap 'rm -rf "$tmp"' RETURN
+
+  for label in missing-manifest missing-signature tampered-manifest wrong-entry tampered-archive; do
+    mkdir "$tmp/$label"
+    local dir="$tmp/$label"
+    _setup_sandbox "$dir"
+    case "$label" in
+      missing-manifest) rm "$dir/checksums.txt"; expected="Could not download checksums.txt." ;;
+      missing-signature) rm "$dir/checksums.txt.sig"; expected="Could not download checksums.txt.sig." ;;
+      tampered-manifest) echo '# tampered' >>"$dir/checksums.txt"; expected="signature verification failed" ;;
+      wrong-entry)
+        sed -i.bak 's/$/.old/' "$dir/checksums.txt"
+        sign_sandbox_manifest "$dir"
+        expected="Missing or invalid checksum"
+        ;;
+      tampered-archive) echo tampered >>"$dir/multica.tar.gz"; expected="Checksum verification failed" ;;
+    esac
+    # Failed upgrades must leave the existing executable untouched.
+    printf '#!/usr/bin/env bash\necho "multica v0.3.1 (commit: test)"\n' >"$dir/install-bin/multica"
+    chmod +x "$dir/install-bin/multica"
+    if _invoke_installer "$dir" || ! grep -Fq "$expected" "$dir/install.err" ||
+      [[ "$("$dir/install-bin/multica")" != "multica v0.3.1 (commit: test)" ]]; then
+      echo "[$label] expected rejection before replacing the CLI" >&2
+      cat "$dir/install.out" "$dir/install.err" >&2
+      return 1
+    fi
+  done
 }
 
 test_remote_ssh_install_prints_token_login_hint() {
@@ -281,6 +365,10 @@ FRONTEND_PORT=3000
 JWT_SECRET=change-me-in-production
 POSTGRES_PASSWORD=multica
 DATABASE_URL=postgres://multica:multica@localhost:5432/multica?sslmode=disable
+DO_NOT_TRACK=
+ANALYTICS_DISABLED=
+MULTICA_VCS_INTEGRATION_ENABLED=
+MULTICA_THEME_REGISTRY_URL=
 ENVFILE
   touch "$server_dir/docker-compose.selfhost.yml"
 
@@ -433,8 +521,8 @@ exit 0
 STUB
   chmod +x "$stub_bin/git"
 
-  # brew: pretend the CLI installs cleanly so the run reaches the summary.
-  printf '#!/usr/bin/env bash\nexit 0\n' >"$stub_bin/brew"
+  # No upstream Homebrew package is installed in this fixture.
+  printf '#!/usr/bin/env bash\nexit 1\n' >"$stub_bin/brew"
   chmod +x "$stub_bin/brew"
 
   printf '#!/usr/bin/env bash\necho "multica v0.3.2 (commit: test)"\n' >"$stub_bin/multica"
@@ -505,6 +593,19 @@ _require_server_ports() {
     cat "$tmp/install.out" >&2 || true
     return 1
   fi
+}
+
+test_with_server_fresh_env_uses_privacy_defaults() {
+  local tmp expected
+  tmp="$(mktemp -d)"
+  trap 'rm -rf "$tmp"' RETURN
+  _setup_server_sandbox "$tmp"
+
+  _run_with_server "$tmp" || return 1
+  for expected in DO_NOT_TRACK=1 ANALYTICS_DISABLED=true \
+    MULTICA_VCS_INTEGRATION_ENABLED=false MULTICA_THEME_REGISTRY_URL=off; do
+    [[ "$(grep "^${expected%%=*}=" "$tmp/server/.env")" == "$expected" ]] || return 1
+  done
 }
 
 test_with_server_uses_compose_published_ports() {
@@ -902,6 +1003,9 @@ test_with_server_stops_without_compose_v2() {
 
 test_brew_on_path_is_not_used_for_install
 test_upgrade_refuses_upstream_homebrew_install
+test_first_install_refuses_upstream_homebrew_package
+test_installer_rejects_bad_release
+test_with_server_fresh_env_uses_privacy_defaults
 test_remote_ssh_install_prints_token_login_hint
 test_local_install_does_not_print_token_login_hint
 test_with_server_uses_compose_published_ports

@@ -117,8 +117,8 @@ type Config struct {
 	// from PublicURL because split app/API deployments use different origins.
 	AppURL string
 	// TrustedProxies are CIDRs whose source IP we trust to set
-	// X-Forwarded-For / X-Real-IP. Empty means "trust nothing": the rate
-	// limiter uses r.RemoteAddr exclusively. Populated via the
+	// X-Forwarded-For / X-Real-IP for webhook limits and X-Forwarded-Proto
+	// for session cookies. Empty means "trust nothing". Populated via the
 	// MULTICA_TRUSTED_PROXIES env var (comma-separated CIDRs, e.g.
 	// "10.0.0.0/8,127.0.0.1/32"). This is specifically to keep the per-IP
 	// webhook limiter from being bypassed by a spoofed XFF on deployments

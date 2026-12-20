@@ -4,8 +4,8 @@
 // Desktop runs a memory router, so `location.pathname` in the renderer is the
 // packaged `index.html` file path and can never identify the visible page. The
 // desktop shell publishes its bucketed route here; the freeze watchdog reads it
-// so an in-thread freeze event carries a real route. Web sets nothing and keeps
-// using `location.pathname`.
+// so an in-thread freeze event carries a real route. On web the watchdog
+// buckets `location.pathname` directly.
 
 let route: string | null = null;
 

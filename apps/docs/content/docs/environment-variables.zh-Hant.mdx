@@ -197,7 +197,7 @@ Word（`.docx`）、Excel（`.xlsx`、`.xls`）和壓縮檔（`.zip`、`.tar`、
 | `RATE_LIMIT_API_UNAUTHENTICATED_PER_HOUR` | `0` | 同一客戶端 IP 每小時允許的認證失敗次數，超出後 API 回傳 `429` 而不是 `401`；`0` 為不限 |
 | `RATE_LIMIT_API_ACTION` | `enforce` | `enforce` 以 `429` 拒絕超出 `RATE_LIMIT_API_*` 額度的請求；`observe` 只在指標和 `X-RateLimit-*` header 中回報；`off` 關閉 |
 | `RATE_LIMIT_TRUSTED_PROXIES` | 空 | 允許提供 `X-Forwarded-For` 的代理 CIDR，逗號分隔 |
-| `MULTICA_TRUSTED_PROXIES` | 空 | 自動化 webhook 與實時連線使用的可信代理 CIDR |
+| `MULTICA_TRUSTED_PROXIES` | 空 | 用於自動化 webhook、即時連線和 `Secure` Cookie HTTPS 判定的可信代理 CIDR。邊緣代理必須覆寫用戶端傳入的 `X-Forwarded-Proto`。 |
 
 反向代理後的部署需要填寫真實代理網段。不要直接信任所有來源，否則客戶端可以偽造轉發 IP。
 
@@ -490,6 +490,8 @@ multica config show
 首方自託管遙測每天按 UTC 傳送一份部署級快照，固定且不可配置的地址為 `https://telemetry.multica.ai/v1/telemetry/events`。快照只包含正式釋出版本、工作區數/去重成員數/活躍 AI 代理數/過去 24 小時活躍守護程序數的分桶，過去 24 小時執行的開始、完成、失敗和取消總數，以及過去 1、7、28 個完整 UTC 日內登入後開啟過網頁端或桌面端的成員數、親自發起過 AI 代理執行（分配、@、評論、聊天、手動執行或重跑；不含 autopilot 和 AI 代理之間的委派）的成員數的分桶。成員只在本部署內計數，不會被識別。不會傳送名稱、信箱或網域、IP、業務識別符號、主機或裝置資訊、程式碼倉庫、模型或 plugin、prompt/output、評論或聊天、檔案路徑、token/費用、憑據、錯誤文字、stack 或日誌。此資料只用於瞭解自託管版本採用、部署規模區間、聚合使用量與成員活躍情況，不用於計費、授權、認證或安全決策。
 
 `DO_NOT_TRACK` 與 `ANALYTICS_DISABLED` 相互獨立：前者控制這份首方匿名快照，後者控制可選的 PostHog 整合。
+
+在 API 伺服器上設定 `POSTHOG_API_KEY` 後，除非 `ANALYTICS_DISABLED` 為 `true` 或 `1`，否則會傳送產品使用事件和瀏覽器例外報告（含錯誤訊息和呼叫堆疊）。與匿名快照不同，PostHog 事件可能包含使用者 ID 和工作區 ID。啟用計費後，伺服器還會傳送 `trial_started`、`checkout_started` 和 `checkout_completed`。這些事件可能包含方案、計費週期、席位數或套件數、幣別、金額和觸發來源。
 
 ## 接下來
 

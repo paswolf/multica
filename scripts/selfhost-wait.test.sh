@@ -123,6 +123,8 @@ run_wait official STUB_HEALTHY=1 STUB_BACKEND_STATE=running
 expect_status healthy 0
 expect_output healthy "✓ Multica is running!"
 expect_output healthy "Backend:  http://localhost:9100"
+expect_output healthy "curl -fsSL https://raw.githubusercontent.com/paswolf/multica/local/stable/scripts/install.sh | bash"
+expect_no_output healthy "brew install"
 
 # Running but not yet healthy: keep the grace path for a slow start, and keep
 # probing the published port.

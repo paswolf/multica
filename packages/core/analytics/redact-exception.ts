@@ -1,22 +1,20 @@
 // PII scrubbing for `$exception` events before they leave the client.
 //
 // Exception autocapture (`capture_exceptions: true`) sends the error message
-// and stack. Stack frames are code locations (file / line / function) and are
-// safe, but a message often interpolates user input — a validation error with
-// the typed value, a parse error with the raw text, a network error with a URL
-// that may carry a token. We keep the diagnostic shape (type + frames + the
+// and stack. A message can interpolate user input, and even a stack frame
+// can point to the current document (inline scripts), including its URL.
+// We keep the diagnostic shape (type + frames + the
 // non-sensitive part of the message) and redact the patterns that carry user
 // data. Wired as posthog-js `before_send`; see initAnalytics.
 
 const REDACTED = "[redacted]";
 
-// Order matters: strip query strings before the generic long-token rule, so a
-// URL's host isn't itself shredded.
 const PATTERNS: Array<[RegExp, string]> = [
+  // Absolute URLs and root-relative routes can carry credentials, workspace
+  // slugs or invitation IDs even when there's no query string.
+  [/(?:(?:https?|file|multica):)?\/\S+/gi, REDACTED],
   // Emails.
   [/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/gi, REDACTED],
-  // URL query/fragment (may carry tokens / PII) — keep scheme+host+path.
-  [/((?:https?|file|multica):\/\/[^\s?#]*)[?#]\S*/gi, `$1?${REDACTED}`],
   // Long opaque tokens: JWTs, API keys, UUIDs, session ids (24+ chars).
   [/\b[A-Za-z0-9_-]{24,}\b/g, REDACTED],
 ];
@@ -34,7 +32,7 @@ export function redactText(input: unknown): unknown {
 /**
  * Redact the user-facing strings on a `$exception` event's properties in
  * place: the top-level message and every entry's `value` in `$exception_list`.
- * Types and stack frames are left untouched (code locations, not user data).
+ * Preserve bundle locations for source maps, not document URLs.
  * Returns the same properties object for chaining.
  */
 export function redactExceptionProperties(
@@ -49,10 +47,16 @@ export function redactExceptionProperties(
   const list = properties.$exception_list;
   if (Array.isArray(list)) {
     for (const entry of list) {
-      if (entry && typeof entry === "object" && "value" in entry) {
-        (entry as { value: unknown }).value = redactText(
-          (entry as { value: unknown }).value,
-        );
+      if (!entry || typeof entry !== "object") continue;
+      if ("value" in entry) entry.value = redactText(entry.value);
+      const frames = entry.stacktrace?.frames;
+      if (!Array.isArray(frames)) continue;
+      for (const frame of frames) {
+        if (typeof frame?.filename !== "string") continue;
+        const filename = frame.filename.replace(/[?#].*$/, "");
+        frame.filename = /^(?:https?:\/\/[^/]+)?\/_next\/static\//i.test(filename)
+          ? filename
+          : redactText(filename);
       }
     }
   }

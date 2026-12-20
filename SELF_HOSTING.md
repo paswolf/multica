@@ -19,9 +19,15 @@ The self-hosted API server sends one first-party, deployment-level anonymous sna
 
 The snapshot contains only the release version; bucketed counts of workspaces, distinct human members, active agents, and daemons seen in the previous 24 hours; aggregate counts of runs started, completed, failed, and cancelled in that window; and bucketed counts of members who opened the signed-in web or desktop app, and of members who personally started an agent run (assign, mention, comment, chat, manual run, or rerun — not autopilot or agent-to-agent delegation), in the previous 1, 7, and 28 complete UTC days. Members are counted per deployment and are never identified. It does not include names, email addresses or domains, IP addresses, business IDs, host/device details, repository or organization details, model/plugin data, prompts or output, comments or chats, paths, token/cost data, credentials, errors, stacks, or logs. This telemetry is not used for billing, licensing, authentication, or security decisions.
 
-Telemetry is enabled by default. To stop both collection and network delivery, set `DO_NOT_TRACK=1` or `DO_NOT_TRACK=true` on the API server and recreate/restart the backend. The deployment identity remains in PostgreSQL, so enabling it again does not create a new identity. `ANALYTICS_DISABLED` controls the separate PostHog integration and does not disable this first-party telemetry.
+The upstream stack enables telemetry by default. The paswolf Compose and Helm overlays, and new `.env` files created by the fork installers, set `DO_NOT_TRACK=1`. On an existing installation, set `DO_NOT_TRACK=1` or `DO_NOT_TRACK=true` and recreate the backend to stop collection and delivery. The deployment identity remains in PostgreSQL. `ANALYTICS_DISABLED` controls the separate PostHog integration.
 
 When cloning a production database for staging or testing, clear the clone's `instance_telemetry_state` table before starting its API server (or set `DO_NOT_TRACK=true`); otherwise both deployments share one identity and their same-day snapshots can silently deduplicate each other.
+
+## Optional PostHog analytics
+
+Leave `POSTHOG_API_KEY` empty to keep PostHog off. The paswolf Compose and Helm overlays also default to `ANALYTICS_DISABLED=true`. Setting `ANALYTICS_DISABLED=true` or `1` overrides a configured key; `DO_NOT_TRACK` does not. The self-host Compose file does not forward the key automatically.
+
+Providing a PostHog project key to the API server with analytics enabled sends product events and browser exception reports (including error messages and stack frames) to `POSTHOG_HOST` (default `https://us.i.posthog.com`). These events are not anonymous. The client identifies signed-in users by ID, and events can include workspace IDs. Where billing is active, the server also sends `trial_started`, `checkout_started` and `checkout_completed`. Depending on the event, these can include workspace and user IDs, plan, billing interval, seat or pack counts, currency, amount, payment status and what triggered the event.
 
 ## Quick Install (Recommended)
 
@@ -34,7 +40,7 @@ Two commands to set up everything — server, CLI, and configuration.
 
 ```bash
 # 1. Install CLI + provision the self-host server
-curl -fsSL https://raw.githubusercontent.com/multica-ai/multica/main/scripts/install.sh | bash -s -- --with-server
+curl -fsSL https://raw.githubusercontent.com/paswolf/multica/local/stable/scripts/install.sh | bash -s -- --with-server
 
 # 2. Configure CLI, authenticate, and start the daemon
 multica setup self-host
@@ -47,24 +53,18 @@ multica setup self-host
 
 ```powershell
 # 1. Install CLI + provision the self-host server
-$env:MULTICA_MODE="with-server"; irm https://raw.githubusercontent.com/multica-ai/multica/main/scripts/install.ps1 | iex
+$env:MULTICA_MODE="with-server"; irm https://raw.githubusercontent.com/paswolf/multica/local/stable/scripts/install.ps1 | iex
 
 # 2. Configure CLI, authenticate, and start the daemon
 multica setup self-host
 ```
 </details>
 
-The installer checks out the self-host assets, pulls the official Multica images from GHCR, and installs the `multica` CLI. On a fresh profile with no URL overrides, `multica setup self-host` connects to localhost. If you already use another server, check the addresses shown before confirming or use a separate [CLI profile](CLI_AND_DAEMON.md#profiles).
+The installer pulls upstream server images from GHCR and installs the signed fork CLI. A fresh `.env` disables first-party telemetry, PostHog, VCS integration, and the theme store. Existing `.env` files are left untouched. To run fork server images, use the [paswolf Compose overlay](https://github.com/paswolf/multica/wiki/Upgrade-guide#docker-and-helm-consumers). On a fresh profile with no URL overrides, `multica setup self-host` connects to localhost. If you already use another server, check the addresses shown before confirming or use a separate [CLI profile](CLI_AND_DAEMON.md#profiles).
 
 Open http://localhost:3000. With SMTP or Resend configured, check your email for the verification code. If neither is configured, copy the generated code from the backend logs. See [Step 2 — Log In](#step-2--log-in) for details.
 
-> **Prerequisites** — Install Git, Docker, and Docker Compose v2 or later. The macOS/Linux installer also uses OpenSSL to generate secrets for a new `.env` file.
->
-> **CLI only?** If the self-host server is already running and you only need the CLI on a macOS/Linux machine, install it with Homebrew:
->
-> ```bash
-> brew install multica-ai/tap/multica
-> ```
+> **Prerequisites** — Install Git, Docker, and Docker Compose v2 or later. On macOS/Linux, OpenSSL verifies the CLI release and generates secrets for a new `.env` file. For a CLI-only install, use the [CLI installation guide](CLI_INSTALL.md).
 
 ---
 
@@ -82,7 +82,7 @@ cd multica
 make selfhost
 ```
 
-When `.env` is missing, `make selfhost` and `make selfhost-build` copy `.env.example` and generate random values for `JWT_SECRET`, `POSTGRES_PASSWORD` and `MULTICA_VCS_SECRET_KEY`. They reuse an existing `.env`.
+When `.env` is missing, `make selfhost` and `make selfhost-build` copy `.env.example` and generate random values for `JWT_SECRET`, `POSTGRES_PASSWORD` and `MULTICA_VCS_SECRET_KEY`. They reuse an existing `.env`. If you run Compose directly, set a unique `POSTGRES_PASSWORD` before initializing the database: the default `multica` is public. Self-host Compose does not publish PostgreSQL to the host; the development Compose file binds it to loopback. Changing `.env` does not rotate a password in an existing PostgreSQL volume.
 
 By default it pulls the latest stable release images from GHCR. To build the backend/web from your current checkout instead, run `make selfhost-build`.
 If the selected GHCR tag has not been published yet, `make selfhost` now tells you to fall back to `make selfhost-build`.
@@ -127,7 +127,7 @@ Each team member who wants to run AI agents locally needs to:
 ### a) Install the CLI and an AI agent
 
 ```bash
-brew install multica-ai/tap/multica
+curl -fsSL https://raw.githubusercontent.com/paswolf/multica/local/stable/scripts/install.sh | bash
 ```
 
 You also need at least one AI agent CLI installed:
@@ -483,7 +483,7 @@ External cron / systemd timer / Kubernetes `CronJob` setups that call `SELECT ro
 If you installed via the install script:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/multica-ai/multica/main/scripts/install.sh | bash -s -- --stop
+curl -fsSL https://raw.githubusercontent.com/paswolf/multica/local/stable/scripts/install.sh | bash -s -- --stop
 ```
 
 If you cloned the repo manually:

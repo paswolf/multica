@@ -7,9 +7,14 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto"
+	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/x509"
+	_ "embed"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"io"
 	"net/http"
@@ -30,6 +35,10 @@ import (
 // .goreleaser.yml). Kept as a constant rather than inlined so a future rename
 // changes one place.
 const ChecksumManifestName = "checksums.txt"
+const checksumSignatureName = ChecksumManifestName + ".sig"
+
+//go:embed paswolf-release.pem
+var releaseSigningKey []byte
 
 const defaultReleaseAPIBaseURL = "https://api.github.com"
 
@@ -175,50 +184,37 @@ func normalizeReleaseTag(targetVersion string) string {
 	return tag
 }
 
-func releaseAssetCandidates(targetVersion, goos, goarch string) []string {
-	tag := normalizeReleaseTag(targetVersion)
-	version := strings.TrimPrefix(tag, "v")
-	ext := releaseArchiveExtension(goos)
-	// Prefer the versioned name (current scheme); fall back to the legacy
-	// `multica_{os}_{arch}` name for releases that still ship it.
-	return []string{
-		fmt.Sprintf("multica-cli-%s-%s-%s.%s", version, goos, goarch, ext),
-		fmt.Sprintf("multica_%s_%s.%s", goos, goarch, ext),
-	}
+func releaseAssetName(tag, goos, goarch string) string {
+	return fmt.Sprintf("multica-cli-%s-%s-%s.%s", strings.TrimPrefix(tag, "v"), goos, goarch, releaseArchiveExtension(goos))
 }
 
-func findReleaseAsset(assets []GitHubReleaseAsset, targetVersion, goos, goarch string) (*GitHubReleaseAsset, error) {
-	for _, candidate := range releaseAssetCandidates(targetVersion, goos, goarch) {
-		for i := range assets {
-			if assets[i].Name == candidate {
-				return &assets[i], nil
-			}
-		}
-	}
-
-	candidates := strings.Join(releaseAssetCandidates(targetVersion, goos, goarch), ", ")
-	return nil, fmt.Errorf("no matching release asset for %s/%s (tried: %s)", goos, goarch, candidates)
-}
-
-// findChecksumManifestAsset locates the GoReleaser-generated checksums.txt
-// among a release's assets. Required for the direct-download path's SHA-256
-// verification — if it is missing we refuse to replace the binary rather
-// than fall back to unverified install, because the auto-update poller runs
-// unattended and an unverified binary swap is a supply-chain risk.
-func findChecksumManifestAsset(assets []GitHubReleaseAsset) (*GitHubReleaseAsset, error) {
+func findReleaseAsset(assets []GitHubReleaseAsset, name string) (*GitHubReleaseAsset, error) {
 	for i := range assets {
-		if assets[i].Name == ChecksumManifestName {
+		if assets[i].Name == name {
 			return &assets[i], nil
 		}
 	}
-	return nil, fmt.Errorf("checksum manifest %q not present in release", ChecksumManifestName)
+	return nil, fmt.Errorf("required asset %q not present in release", name)
 }
 
-// parseChecksumManifest reads a GoReleaser-style "<sha256>  <filename>"
-// manifest and returns the lowercase hex SHA-256 for assetName. Returns an
-// error if the asset is absent so a typo (or the wrong manifest from a
-// different release) fails closed rather than silently disabling
-// verification.
+func verifyReleaseManifest(keyPEM, manifest, signature []byte) error {
+	block, _ := pem.Decode(keyPEM)
+	if block == nil {
+		return fmt.Errorf("invalid release public key PEM")
+	}
+	key, err := x509.ParsePKIXPublicKey(block.Bytes)
+	if err != nil {
+		return fmt.Errorf("parse release public key: %w", err)
+	}
+	rsaKey, ok := key.(*rsa.PublicKey)
+	if !ok {
+		return fmt.Errorf("release public key is not RSA")
+	}
+	digest := sha256.Sum256(manifest)
+	return rsa.VerifyPKCS1v15(rsaKey, crypto.SHA256, digest[:], signature)
+}
+
+// parseChecksumManifest returns the SHA-256 for the exact archive name.
 func parseChecksumManifest(manifest []byte, assetName string) (string, error) {
 	scanner := bufio.NewScanner(bytes.NewReader(manifest))
 	for scanner.Scan() {
@@ -229,7 +225,7 @@ func parseChecksumManifest(manifest []byte, assetName string) (string, error) {
 		fields := strings.Fields(line)
 		// GoReleaser's default separator is two spaces; some tools use one
 		// or pad with tabs. strings.Fields handles all of those at once.
-		if len(fields) < 2 {
+		if len(fields) != 2 {
 			continue
 		}
 		if fields[1] == assetName {
@@ -246,8 +242,8 @@ func parseChecksumManifest(manifest []byte, assetName string) (string, error) {
 // hex expected value, or an error otherwise. The error includes both digests
 // so a corrupted asset is diagnosable from the log without re-downloading.
 func verifyAssetSHA256(data []byte, expectedHex, assetName string) error {
-	if expectedHex == "" {
-		return fmt.Errorf("empty expected checksum for %q", assetName)
+	if len(expectedHex) != 2*sha256.Size {
+		return fmt.Errorf("invalid expected checksum for %q", assetName)
 	}
 	sum := sha256.Sum256(data)
 	actual := hex.EncodeToString(sum[:])
@@ -325,9 +321,8 @@ func MatchKnownBrewPrefix(path string) string {
 	return ""
 }
 
-// IsBrewInstall checks whether the running multica binary was installed via Homebrew.
-// The check itself lives in brewInstallForPath (stable_exe.go) so it stays
-// one implementation with the stable-path resolver that depends on it.
+// IsBrewInstall identifies a possible Homebrew launcher path for daemon
+// restarts. A shared install prefix does not establish an update source.
 func IsBrewInstall() bool {
 	exePath, err := selfexec.Resolve()
 	if err != nil {
@@ -349,17 +344,6 @@ func GetBrewPrefix() string {
 		return ""
 	}
 	return strings.TrimSpace(string(out))
-}
-
-// UpdateViaBrew runs `brew upgrade multica-ai/tap/multica`.
-// Returns the combined output and any error.
-func UpdateViaBrew() (string, error) {
-	cmd := exec.Command("brew", "upgrade", "multica-ai/tap/multica")
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return string(out), fmt.Errorf("brew upgrade failed: %w", err)
-	}
-	return string(out), nil
 }
 
 func updateDownloadTimeoutOrDefault(timeout time.Duration) time.Duration {
@@ -386,6 +370,50 @@ func fetchURLBytes(url string, timeout time.Duration) ([]byte, error) {
 	return io.ReadAll(resp.Body)
 }
 
+func downloadVerifiedRelease(tag string, timeout time.Duration, publicKey []byte) ([]byte, error) {
+	release, err := fetchReleaseByTag(tag)
+	if err != nil {
+		return nil, fmt.Errorf("fetch release metadata: %w", err)
+	}
+	download := func(name string) ([]byte, error) {
+		asset, err := findReleaseAsset(release.Assets, name)
+		if err != nil {
+			return nil, err
+		}
+		data, err := fetchURLBytes(releaseAssetDownloadURL(name, tag, asset.BrowserDownloadURL), timeout)
+		if err != nil {
+			return nil, fmt.Errorf("download %s: %w", name, err)
+		}
+		return data, nil
+	}
+
+	manifest, err := download(ChecksumManifestName)
+	if err != nil {
+		return nil, err
+	}
+	signature, err := download(checksumSignatureName)
+	if err != nil {
+		return nil, err
+	}
+	if err := verifyReleaseManifest(publicKey, manifest, signature); err != nil {
+		return nil, fmt.Errorf("verify checksum manifest signature: %w", err)
+	}
+	// The versioned filename binds the signed checksum to the requested tag.
+	name := releaseAssetName(tag, runtime.GOOS, runtime.GOARCH)
+	expected, err := parseChecksumManifest(manifest, name)
+	if err != nil {
+		return nil, err
+	}
+	archive, err := download(name)
+	if err != nil {
+		return nil, err
+	}
+	if err := verifyAssetSHA256(archive, expected, name); err != nil {
+		return nil, fmt.Errorf("verify download: %w", err)
+	}
+	return archive, nil
+}
+
 // UpdateViaDownload downloads the latest release binary from GitHub and replaces
 // the current executable in-place. Returns the combined output message and any error.
 func UpdateViaDownload(targetVersion string) (string, error) {
@@ -394,7 +422,6 @@ func UpdateViaDownload(targetVersion string) (string, error) {
 
 // UpdateViaDownloadWithTimeout downloads the latest release binary with a caller-selected timeout.
 func UpdateViaDownloadWithTimeout(targetVersion string, downloadTimeout time.Duration) (string, error) {
-	// Determine current binary path.
 	exePath, err := selfexec.Resolve()
 	if err != nil {
 		return "", fmt.Errorf("resolve executable path: %w", err)
@@ -405,55 +432,12 @@ func UpdateViaDownloadWithTimeout(targetVersion string, downloadTimeout time.Dur
 	}
 
 	tag := normalizeReleaseTag(targetVersion)
-	release, err := fetchReleaseByTag(tag)
-	if err != nil {
-		return "", fmt.Errorf("fetch release metadata: %w", err)
-	}
-	asset, err := findReleaseAsset(release.Assets, tag, runtime.GOOS, runtime.GOARCH)
+	archiveData, err := downloadVerifiedRelease(tag, downloadTimeout, releaseSigningKey)
 	if err != nil {
 		return "", err
 	}
-	manifestAsset, err := findChecksumManifestAsset(release.Assets)
-	if err != nil {
-		return "", err
-	}
-	downloadURL := releaseAssetDownloadURL(asset.Name, tag, asset.BrowserDownloadURL)
-	assetName := asset.Name
 
-	// Pull the checksum manifest first so a release that is half-published
-	// (archives uploaded but checksums.txt not yet) fails before we eat the
-	// archive's bandwidth.
-	timeout := updateDownloadTimeoutOrDefault(downloadTimeout)
-	manifestURL := releaseAssetDownloadURL(manifestAsset.Name, tag, manifestAsset.BrowserDownloadURL)
-	manifestData, err := fetchURLBytes(manifestURL, timeout)
-	if err != nil {
-		return "", fmt.Errorf("download checksum manifest: %w", err)
-	}
-	expectedSum, err := parseChecksumManifest(manifestData, assetName)
-	if err != nil {
-		return "", fmt.Errorf("parse checksum manifest: %w", err)
-	}
-
-	// Buffer the archive into memory so we can verify the full SHA-256
-	// before writing anything to disk. Release archives are ~10–30 MB; the
-	// extraction code already buffers zip archives in full (random access
-	// requirement), so this is not a new memory cost on Windows. For tar.gz
-	// it adds a single in-RAM copy, which is preferable to running the
-	// untrusted bytes through gzip+tar extraction before the SHA-256 check.
-	archiveData, err := fetchURLBytes(downloadURL, timeout)
-	if err != nil {
-		return "", fmt.Errorf("download failed: %w", err)
-	}
-
-	if err := verifyAssetSHA256(archiveData, expectedSum, assetName); err != nil {
-		// Do NOT extract or replace; the next poll tick will retry. A
-		// corrupted asset is rare enough that retrying through the same
-		// CDN is the right default; persistent failures will surface in
-		// the daemon log.
-		return "", fmt.Errorf("verify download: %w", err)
-	}
-
-	// Extract the binary from the archive.
+	// Extract the binary from the verified archive.
 	binaryName := "multica"
 	if runtime.GOOS == "windows" {
 		binaryName = "multica.exe"
@@ -501,7 +485,7 @@ func UpdateViaDownloadWithTimeout(targetVersion string, downloadTimeout time.Dur
 		return "", fmt.Errorf("replace binary: %w", err)
 	}
 
-	return fmt.Sprintf("Downloaded %s and replaced %s", assetName, exePath), nil
+	return fmt.Sprintf("Downloaded %s and replaced %s", releaseAssetName(tag, runtime.GOOS, runtime.GOARCH), exePath), nil
 }
 
 // extractBinaryFromTarGz reads a .tar.gz stream and returns the contents of the

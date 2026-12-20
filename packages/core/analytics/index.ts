@@ -1,11 +1,8 @@
 // Frontend analytics glue. Thin wrapper over posthog-js.
 //
-// The source-of-truth event catalog is `server/internal/analytics/events.go`. This module only
-// handles the two things the backend can't do itself: attribution capture on
-// first anonymous pageview, and person-identity merge on login. Every funnel
-// event (signup, workspace_created, runtime_registered, issue_executed,
-// invite_sent, invite_accepted) is emitted server-side — see
-// `server/internal/analytics`.
+// The server emits funnel events (see `server/internal/analytics/events.go`).
+// This module handles signup attribution, identity merge, client-only signals
+// and diagnostics.
 //
 // Configuration comes from the backend's `/api/config` response (populated
 // from POSTHOG_API_KEY on the server), NOT from NEXT_PUBLIC_* envs. That
@@ -34,11 +31,8 @@ const UTM_KEYS = [
 ] as const;
 
 let initialized = false;
-// auth-initializer fetches /api/config and /api/me in parallel — on a
-// slow-config path, identify() can fire before initAnalytics(). Buffer the
-// most recent pending identify (only one matters, since it's per-session)
-// and flush it inside initAnalytics.
-let pendingIdentify: { userId: string; props?: Record<string, unknown> } | null = null;
+// /api/me can resolve before /api/config. Keep just the latest user ID so
+// initAnalytics can identify the user before replaying buffered events.
 let currentUserId: string | null = null;
 let analyticsEnvironment = "dev";
 // Frontend-emitted events (captureEvent) and person-property updates
@@ -97,6 +91,19 @@ export function detectClientType(): ClientType {
   return "web";
 }
 
+// Do not send browser locations, even on non-pageview events. The SDK copies
+// them into session, initial-person and previous-pageview fields, and a page
+// title can contain private workspace content. Keep explicit campaign fields
+// separate from URLs rather than trying to parse credentials out of them.
+const PRIVATE_PROPERTY = /^\$?(?:initial_|session_entry_|prev_pageview_)?(?:current_url|url|pathname|host|referrer|referring_domain|ph_keyword|title|email|name)$/i;
+
+function stripPrivateProperties(properties: Record<string, unknown> | undefined): void {
+  if (!properties) return;
+  for (const key in properties) {
+    if (PRIVATE_PROPERTY.test(key)) delete properties[key];
+  }
+}
+
 /**
  * Initialize posthog-js if a key is present. Safe to call multiple times;
  * subsequent calls with the same config are no-ops.
@@ -123,6 +130,12 @@ export function initAnalytics(config: AnalyticsConfig | null | undefined): boole
     // budget, and risks capturing user-typed content in input values.
     // Turn things back on deliberately if we ever want them.
     capture_pageview: false,
+    capture_performance: false,
+    save_referrer: false,
+    save_campaign_params: false,
+    // /flags sends cached person properties outside before_send. We use
+    // Multica's own feature flags and configure exception capture below.
+    advanced_disable_flags: true,
     autocapture: false,
     capture_heatmaps: false,
     capture_dead_clicks: false,
@@ -136,8 +149,7 @@ export function initAnalytics(config: AnalyticsConfig | null | undefined): boole
     //
     // Error messages can interpolate user input (a validation error with the
     // typed value, a URL with a token), so `before_send` scrubs the message
-    // and `$exception_list[].value` before the event leaves the client. Stack
-    // frames (code locations) are kept. See redact-exception.ts.
+    // and stack URLs before the event leaves the client. See redact-exception.ts.
     //
     // After scrubbing, a session-level fuse drops repeats of the same error so
     // a render loop or a polling fetch that keeps throwing can't emit 100+
@@ -146,7 +158,15 @@ export function initAnalytics(config: AnalyticsConfig | null | undefined): boole
     // Order matters: redact first, then fingerprint the redacted shape.
     capture_exceptions: true,
     before_send: (event) => {
-      if (event && event.event === "$exception") {
+      if (!event) return null;
+      // The SDK adds $set_once at the envelope level *after* applying its
+      // property_denylist. Explicit person updates can also be in properties.
+      stripPrivateProperties(event.properties);
+      stripPrivateProperties(event.$set);
+      stripPrivateProperties(event.$set_once);
+      stripPrivateProperties(event.properties.$set);
+      stripPrivateProperties(event.properties.$set_once);
+      if (event.event === "$exception") {
         // Drop known-benign browser noise (e.g. ResizeObserver loop) entirely
         // — checked on the raw message before redaction. These dominate the
         // stream and carry no signal, so they skip both redaction and the
@@ -179,11 +199,7 @@ export function initAnalytics(config: AnalyticsConfig | null | undefined): boole
   initialized = true;
 
   // Flush any identify() that arrived before init resolved.
-  if (pendingIdentify) {
-    currentUserId = pendingIdentify.userId;
-    posthog.identify(pendingIdentify.userId, pendingIdentify.props);
-    pendingIdentify = null;
-  }
+  if (currentUserId) posthog.identify(currentUserId);
   // Replay buffered events / person-property updates in their original
   // order — funnel correctness depends on sequence (e.g. a user submits
   // the questionnaire and then finishes onboarding within the same
@@ -202,21 +218,12 @@ export function initAnalytics(config: AnalyticsConfig | null | undefined): boole
 }
 
 /**
- * Merge the current anonymous session into the logged-in person. Must be
- * called exactly once per auth transition (login / session-resume). Pulling
- * attribution properties into person_properties on identify is how we keep
- * UTM / referrer on the user profile without re-emitting them per event.
- *
- * Calls before initAnalytics() are buffered — auth-initializer fetches
- * config and user in parallel, so identify can arrive first.
+ * Merge the anonymous session on login or session resume using only the user
+ * ID. Never pass profile fields such as email or display name to the SDK.
  */
-export function identify(userId: string, userProperties?: Record<string, unknown>): void {
+export function identify(userId: string): void {
   currentUserId = userId;
-  if (!initialized) {
-    pendingIdentify = { userId, props: userProperties };
-    return;
-  }
-  posthog.identify(userId, userProperties);
+  if (initialized) posthog.identify(userId);
 }
 
 /**
@@ -225,7 +232,6 @@ export function identify(userId: string, userProperties?: Record<string, unknown
  */
 export function resetAnalytics(): void {
   currentUserId = null;
-  pendingIdentify = null;
   pendingOps.length = 0;
   if (!initialized) return;
   posthog.reset();
@@ -325,9 +331,8 @@ export function captureException(
  * Set (overwrite) person properties on the currently identified user.
  * Mirrors the backend's `Event.Set` path — keep these aligned so the
  * same cohort signals (role, use_case, platform_preference) are
- * queryable regardless of which side emitted last. Use for mutable
- * signals; use `identify(userId, { $set_once: {...} })` style for
- * attribution fields that must never be overwritten.
+ * queryable regardless of which side emitted last. Use for mutable signals;
+ * signup attribution is handled by the server.
  */
 export function setPersonProperties(props: Record<string, unknown>): void {
   if (!initialized) {

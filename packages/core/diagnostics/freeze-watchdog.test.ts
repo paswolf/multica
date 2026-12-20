@@ -61,13 +61,13 @@ describe("installFreezeWatchdog", () => {
     expect(captureEvent).toHaveBeenCalledWith("client_unresponsive", {
       source: "longtask",
       duration_ms: 2300,
-      path: "/acme/issues",
+      path: "/:slug/issues",
     });
   });
 
   // Desktop runs a memory router, so `location.pathname` there is the packaged
   // index.html path and identifies no page at all. The shell publishes its real
-  // route instead; web publishes nothing and keeps the URL.
+  // route instead; web publishes nothing and buckets the URL.
   it("prefers the published diagnostic route over location.pathname", async () => {
     const { installFreezeWatchdog, setDiagnosticRoute, captureEvent } = await load();
     setDiagnosticRoute("/:slug/issues/:id");
@@ -82,7 +82,12 @@ describe("installFreezeWatchdog", () => {
     });
   });
 
-  it("falls back to location.pathname when no route was published (web)", async () => {
+  it.each([
+    ["/acme/issues/PRIV-42", "/:slug/issues/:id"],
+    ["/acme/private-section/secret", "/:slug/*"],
+    ["/invite/private-link", "/invite/:id"],
+  ])("buckets the web location %s when no route was published", async (pathname, path) => {
+    vi.stubGlobal("location", { pathname });
     const { installFreezeWatchdog, captureEvent } = await load();
     installFreezeWatchdog();
 
@@ -90,7 +95,7 @@ describe("installFreezeWatchdog", () => {
 
     expect(captureEvent).toHaveBeenCalledWith(
       "client_unresponsive",
-      expect.objectContaining({ path: "/acme/issues" }),
+      expect.objectContaining({ path }),
     );
   });
 
