@@ -578,8 +578,7 @@ func TestRepoCheckoutRejectsMissingTaskCredential(t *testing.T) {
 		}
 	}
 	// The endpoint serves Windows and Linux too, so the self-help commands must
-	// not be a macOS/Homebrew recipe. `multica update` resolves the install
-	// method itself; a literal `brew upgrade` is unrunnable for most readers.
+	// not be a macOS/Homebrew recipe.
 	if strings.Contains(rec.Body.String(), "brew upgrade") {
 		t.Fatalf("rejection body hardcodes a platform-specific upgrade command: %s", rec.Body.String())
 	}

@@ -10,13 +10,13 @@ Este documento foi elaborado para ser executado por agentes de IA. Siga exatamen
 - Git, curl, OpenSSL, Docker e Docker Compose v2 ou posterior no macOS ou Linux
 - Pelo menos uma [ferramenta de programação com IA compatível](/install-agent-runtime) no `PATH` e com login feito, como `claude` ou `codex`
 
-Execute a configuração em um terminal local, fora de uma execução de agente gerenciada pelo Multica. O instalador pode baixar a CLI do GitHub Releases sem o Homebrew. As etapas manuais abaixo usam Make e Homebrew.
+Execute a configuração em um terminal local, fora de uma execução de agente gerenciada pelo Multica. As etapas manuais abaixo também exigem Make.
 
 ## Instalação
 
 ```bash
 # Instalar a CLI + provisionar o servidor auto-hospedado
-curl -fsSL https://raw.githubusercontent.com/multica-ai/multica/main/scripts/install.sh | bash -s -- --with-server
+curl -fsSL https://raw.githubusercontent.com/paswolf/multica/local/stable/scripts/install.sh | bash -s -- --with-server
 
 # Configurar a CLI para localhost, autenticar e iniciar o daemon
 multica setup self-host
@@ -32,15 +32,15 @@ Aguarde a saída do servidor `✓ Multica server is running and CLI is ready!` a
 ## Alternativa: configuração manual
 
 ```bash
-git clone https://github.com/multica-ai/multica.git
+git clone --branch local/stable https://github.com/paswolf/multica.git
 cd multica
 make selfhost
-brew install multica-ai/tap/multica
+bash scripts/install.sh
 multica setup self-host
 ```
 
 O comando `multica setup self-host` fará o seguinte:
-1. Verificar o backend e salvar os [endereços resolvidos](https://github.com/multica-ai/multica/blob/main/CLI_AND_DAEMON.md#setup). Se não houver URLs especificadas nem endereços salvos, os padrões são `http://localhost:8080` e `http://localhost:3000`.
+1. Verificar o backend e salvar os [endereços resolvidos](https://github.com/paswolf/multica/blob/local/stable/CLI_AND_DAEMON.md#setup). Se não houver URLs especificadas nem endereços salvos, os padrões são `http://localhost:8080` e `http://localhost:3000`.
 2. Abrir o navegador para login. Use o código enviado por e-mail se o SMTP ou o Resend estiver configurado. Caso contrário, consulte o código gerado nos logs do backend.
 3. Descobrir espaços de trabalho automaticamente
 4. Iniciar o daemon em segundo plano

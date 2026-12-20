@@ -4,16 +4,22 @@ The `multica` CLI connects your local machine to Multica. It handles authenticat
 
 ## Installation
 
-### Homebrew (macOS/Linux)
+### macOS/Linux
 
 ```bash
-brew install multica-ai/tap/multica
+curl -fsSL https://raw.githubusercontent.com/paswolf/multica/local/stable/scripts/install.sh | bash
+```
+
+### Windows (PowerShell)
+
+```powershell
+irm https://raw.githubusercontent.com/paswolf/multica/local/stable/scripts/install.ps1 | iex
 ```
 
 ### Build from Source
 
 ```bash
-git clone https://github.com/multica-ai/multica.git
+git clone --branch local/stable https://github.com/paswolf/multica.git
 cd multica
 make build
 cp server/bin/multica /usr/local/bin/multica
@@ -21,11 +27,7 @@ cp server/bin/multica /usr/local/bin/multica
 
 ### Update
 
-```bash
-brew upgrade multica-ai/tap/multica
-```
-
-For install script or manual installs, use:
+For installs from the fork's scripts or [release archives](https://github.com/paswolf/multica/releases), use:
 
 ```bash
 multica update
@@ -44,9 +46,10 @@ export MULTICA_DAEMON_AUTO_UPDATE=true
 multica update
 ```
 
-The metadata mirror must serve `/repos/multica-ai/multica/releases/latest` and
-`/repos/multica-ai/multica/releases/tags/<tag>`. The artifact mirror must serve
-`/<tag>/<asset-name>` and preserve the published `checksums.txt` contents.
+The metadata mirror must serve `/repos/paswolf/multica/releases/latest` and
+`/repos/paswolf/multica/releases/tags/<tag>`. The artifact mirror must serve
+`/<tag>/<asset-name>` and preserve the versioned archive, `checksums.txt`, and
+`checksums.txt.sig` byte for byte.
 When these variables are unset, the GitHub defaults remain unchanged.
 
 ## Quick Start
@@ -152,7 +155,7 @@ multica daemon start --foreground
 
 A CLI-launched daemon periodically compares its own compile-time version against
 the `--version` output of the `multica` binary it would re-exec. When they differ
-— `brew upgrade multica`, a re-download, a local `make build` — it waits for any
+— after a re-download or a local `make build`, for example — it waits for any
 running task to finish, then restarts into the new binary. A running task is
 never interrupted; if the daemon is busy the restart is deferred to the next
 check, and `multica daemon status` shows why it's still on the old version.
@@ -213,8 +216,8 @@ multica daemon autostart disable        # remove the registration
 ```
 
 Refresh: while an entry exists and carries Multica's ownership marker,
-`daemon start` silently rewrites it so a moved executable (a Homebrew
-upgrade, a self-update) heals. An entry at the same path that Multica did
+`daemon start` silently rewrites it if the executable has moved.
+An entry at the same path that Multica did
 not create — your own systemd unit, a hand-written LaunchAgent — is never
 refreshed and never overwritten: `enable`/`disable` refuse it and say which
 file is in the way, and the refresh is additionally skipped when the daemon

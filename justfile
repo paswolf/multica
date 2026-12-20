@@ -181,8 +181,24 @@ build-cli tag=paswolf_tag:
     shopt -s nullglob
     mv dist/*.tar.gz dist/*.zip dist/checksums.txt "{{dist}}/cli"/
 
-# create/update the fork GitHub release and attach the CLI archives
-release-cli tag=paswolf_tag:
+# Sign a trusted, locally built checksum manifest. Never sign a manifest downloaded from a release.
+sign-cli manifest="dist/paswolf/cli/checksums.txt":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    manifest="{{manifest}}"
+    key="${PASWOLF_SIGNING_KEY:-${XDG_CONFIG_HOME:-$HOME/.config}/multica/release/paswolf-signing.pem}"
+    if [[ ! -r "$key" ]]; then
+        echo "Release signing key not readable: $key" >&2
+        exit 1
+    fi
+    signature=$(mktemp "${manifest}.sig.XXXXXX")
+    trap 'rm -f "$signature"' EXIT
+    openssl dgst -sha256 -sign "$key" -out "$signature" "$manifest"
+    openssl dgst -sha256 -verify server/internal/cli/paswolf-release.pem -signature "$signature" "$manifest"
+    mv "$signature" "$manifest.sig"
+
+# create/update the fork GitHub release and attach the signed CLI archives
+release-cli tag=paswolf_tag: (sign-cli)
     #!/usr/bin/env bash
     set -euo pipefail
     tag="{{tag}}"
@@ -190,7 +206,7 @@ release-cli tag=paswolf_tag:
     cd "{{dist}}/cli"
     gh release view "$tag" --repo {{fork_repo}} >/dev/null 2>&1 || \
         gh release create "$tag" --repo {{fork_repo}} --title "$tag" --generate-notes --latest=false
-    gh release upload "$tag" ./*.tar.gz ./*.zip checksums.txt --repo {{fork_repo}} --clobber
+    gh release upload "$tag" ./*.tar.gz ./*.zip checksums.txt checksums.txt.sig --repo {{fork_repo}} --clobber
 
 # single-architecture images for local testing
 build-images tag=paswolf_tag:
@@ -215,18 +231,33 @@ push-images tag=paswolf_tag:
     #!/usr/bin/env bash
     set -euo pipefail
     tag="{{tag}}"
+    [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-paswolf\.[0-9]+$ ]] || { echo "expected a fork release tag" >&2; exit 1; }
     version="${tag#v}"
     commit=$(git rev-parse HEAD)
     date=$(date -u +%Y-%m-%dT%H:%M:%SZ)
     platforms="${PLATFORMS:-linux/amd64,linux/arm64}"
     docker buildx build --platform "$platforms" --push -f Dockerfile \
         --build-arg VERSION="$version" --build-arg COMMIT="$commit" --build-arg DATE="$date" \
-        -t {{images}}/multica-backend:"$tag" -t {{images}}/multica-backend:latest .
+        -t {{images}}/multica-backend:"$tag" .
     docker buildx build --platform "$platforms" --push -f Dockerfile.web \
         --build-arg NEXT_PUBLIC_APP_VERSION="$tag" \
-        -t {{images}}/multica-web:"$tag" -t {{images}}/multica-web:latest .
+        -t {{images}}/multica-web:"$tag" .
     docker buildx build --platform "$platforms" --push -f Dockerfile.collab \
-        -t {{images}}/multica-collab:"$tag" -t {{images}}/multica-collab:latest .
+        -t {{images}}/multica-collab:"$tag" .
+
+# After smoke-testing the versioned images, promote their existing manifests.
+promote-images tag=paswolf_tag:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    tag="{{tag}}"
+    [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-paswolf\.[0-9]+$ ]] || { echo "expected a fork release tag" >&2; exit 1; }
+    for component in backend web collab; do
+        docker buildx imagetools inspect "{{images}}/multica-${component}:$tag" >/dev/null
+    done
+    for component in backend web collab; do
+        image="{{images}}/multica-${component}"
+        docker buildx imagetools create -t "$image:latest" "$image:$tag"
+    done
 
 # package the chart with the fork tag as version + appVersion
 package-chart tag=paswolf_tag:
@@ -280,4 +311,5 @@ release tag=paswolf_tag: _clean
     just push-chart "$tag"
     echo
     echo "promote when verified:"
+    echo "  just promote-images $tag"
     echo "  gh release edit $tag --repo {{fork_repo}} --latest"

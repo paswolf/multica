@@ -198,7 +198,7 @@ Word(`.docx`), Excel(`.xlsx`, `.xls`), 압축 파일(`.zip`, `.tar`, `.tar.gz`, 
 | `RATE_LIMIT_API_UNAUTHENTICATED_PER_HOUR` | `0` | 클라이언트 IP 하나에 시간당 허용하는 인증 실패 횟수. 넘으면 API가 `401` 대신 `429`로 응답. `0`이면 무제한 |
 | `RATE_LIMIT_API_ACTION` | `enforce` | `enforce`는 `RATE_LIMIT_API_*` 한도를 넘은 요청을 `429`로 거부, `observe`는 메트릭과 `X-RateLimit-*` 헤더로만 보고, `off`는 끔 |
 | `RATE_LIMIT_TRUSTED_PROXIES` | 비어 있음 | `X-Forwarded-For`를 제공하도록 허용할 proxy CIDR, 쉼표로 구분 |
-| `MULTICA_TRUSTED_PROXIES` | 비어 있음 | 자동화 webhook과 실시간 연결에서 사용할 신뢰 proxy CIDR |
+| `MULTICA_TRUSTED_PROXIES` | 비어 있음 | 자동화 웹훅, 실시간 연결, `Secure` 쿠키의 HTTPS 판단에 사용할 신뢰 프록시 CIDR. 에지 프록시는 클라이언트가 보낸 `X-Forwarded-Proto` 값을 덮어써야 합니다. |
 
 reverse proxy 뒤에 배포한다면 실제 proxy 네트워크를 입력해야 합니다. 모든 출처를 그대로 신뢰하지 마세요. 클라이언트가 전달 IP를 위조할 수 있습니다.
 
@@ -494,6 +494,8 @@ multica config show
 자사 셀프 호스트 텔레메트리는 UTC 기준 하루에 한 번 배포 단위 스냅샷을 고정되어 설정할 수 없는 `https://telemetry.multica.ai/v1/telemetry/events` 주소로 전송합니다. 정식 릴리스 버전, 작업 공간 수·중복을 제거한 멤버 수·활성 에이전트 수·지난 24시간 활성 데몬 수의 버킷, 그리고 지난 24시간 시작·완료·실패·취소된 실행의 집계, 그리고 지난 1·7·28 완전한 UTC 일 동안 로그인해 웹 또는 데스크톱 앱을 연 멤버 수와 직접 에이전트 실행을 시작한(할당, 멘션, 댓글, 채팅, 수동 실행, 재실행. autopilot과 에이전트 간 위임은 제외) 멤버 수의 버킷만 포함합니다. 멤버는 배포 안에서만 집계되며 식별되지 않습니다. 이름, 이메일 주소나 도메인, IP, 업무 ID, 호스트나 기기 정보, 저장소, 모델이나 plugin, prompt/output, 댓글이나 채팅, 파일 경로, token/비용, 자격 증명, 오류, stack, 로그는 전송하지 않습니다. 이 데이터는 셀프 호스트 버전 사용 현황, 배포 규모, 집계 사용량, 멤버 활동을 파악하는 데만 쓰며 결제, 라이선스, 인증, 보안 판단에는 사용하지 않습니다.
 
 `DO_NOT_TRACK`과 `ANALYTICS_DISABLED`는 서로 독립적입니다. 전자는 이 익명 스냅샷을, 후자는 선택 사항인 PostHog 연동을 제어합니다.
+
+API 서버에 `POSTHOG_API_KEY`를 설정하면 `ANALYTICS_DISABLED`가 `true` 또는 `1`이 아닌 한 제품 사용 이벤트와 브라우저 예외 보고서(메시지 및 스택 추적)가 전송됩니다. 익명 스냅샷과 달리 PostHog 이벤트에는 사용자 ID와 작업 공간 ID가 포함될 수 있습니다. 결제가 활성화된 경우 서버는 `trial_started`, `checkout_started`, `checkout_completed`도 전송합니다. 이 이벤트에는 요금제, 청구 주기, 좌석 수 또는 팩 수, 통화, 금액, 발생 원인이 포함될 수 있습니다.
 
 ## 다음 단계
 

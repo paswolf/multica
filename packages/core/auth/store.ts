@@ -78,7 +78,7 @@ export function createAuthStore(options: AuthStoreOptions) {
       api.setToken(token);
     }
     onLogin?.();
-    identifyAnalytics(user.id, { email: user.email, name: user.name });
+    identifyAnalytics(user.id);
     store.setState({ user, isLoading: false, status: "authenticated", expired: false, accessNotAllowed: false });
     return user;
   }
@@ -120,7 +120,7 @@ export function createAuthStore(options: AuthStoreOptions) {
       api.setToken(token);
       const user = await api.getMe();
       onLogin?.();
-      identifyAnalytics(user.id, { email: user.email, name: user.name });
+      identifyAnalytics(user.id);
       set({ user, isLoading: false, status: "authenticated", expired: false, accessNotAllowed: false });
       return user;
     },

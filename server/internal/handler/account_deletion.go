@@ -574,7 +574,7 @@ func (h *Handler) DeleteAccount(w http.ResponseWriter, r *http.Request) {
 		slog.Warn("failed to send account deleted email", "user_id", userID, "error", err)
 	}
 
-	auth.ClearAuthCookies(w)
+	auth.ClearAuthCookies(w, r, h.cfg.TrustedProxies)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
 
 	// The rest runs in the background on its own deadline; the cleanup job

@@ -3,6 +3,7 @@ package auth
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"testing"
 	"time"
 )
@@ -24,8 +25,55 @@ func TestIsSecureCookie(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("FRONTEND_ORIGIN", tc.frontendOrigin)
-			if got := isSecureCookie(); got != tc.want {
-				t.Errorf("isSecureCookie() = %v, want %v (FRONTEND_ORIGIN=%q)", got, tc.want, tc.frontendOrigin)
+			req := httptest.NewRequest(http.MethodGet, "/", nil)
+			if got := isSecureCookie(req, nil); got != tc.want {
+				t.Errorf("Secure = %v, want %v (FRONTEND_ORIGIN=%q)", got, tc.want, tc.frontendOrigin)
+			}
+		})
+	}
+}
+
+func TestAuthCookieTransportSecurity(t *testing.T) {
+	t.Setenv("COOKIE_DOMAIN", "")
+	token := signSession(t, sessionClaims(t, time.Now().Add(time.Hour), "sid-transport"))
+	proxies := []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24"), netip.MustParsePrefix("2001:db8::/64")}
+	for _, tc := range []struct {
+		name, target, origin, remote, proto string
+		trusted                             []netip.Prefix
+		secure                              bool
+	}{
+		{"direct TLS", "https://example.com/", "", "198.51.100.1:1234", "", nil, true},
+		{"TLS cannot be downgraded", "https://example.com/", "http://example.com", "192.0.2.1:1234", "http", proxies, true},
+		{"HTTPS origin cannot be downgraded", "/", "https://example.com", "192.0.2.1:1234", "http", proxies, true},
+		{"no trusted proxies", "/", "", "192.0.2.1:1234", "https", nil, false},
+		{"untrusted peer", "/", "", "198.51.100.1:1234", "https", proxies, false},
+		{"invalid peer", "/", "", "bad-address", "https", proxies, false},
+		{"trusted HTTP", "/", "", "192.0.2.1:1234", "http, https", proxies, false},
+		{"trusted HTTPS", "/", "http://example.com", "192.0.2.1:1234", "https", proxies, true},
+		{"trusted IPv6 chain", "/", "", "[2001:db8::1]:1234", " HTTPS , http", proxies, true},
+		{"mapped IPv4", "/", "", "[::ffff:192.0.2.1]:1234", "https", proxies, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("FRONTEND_ORIGIN", tc.origin)
+			req := httptest.NewRequest(http.MethodPost, tc.target, nil)
+			req.RemoteAddr = tc.remote
+			req.Header.Set("X-Forwarded-Proto", tc.proto)
+			req.Header.Set("X-Forwarded-For", "192.0.2.1")
+			set, clear := httptest.NewRecorder(), httptest.NewRecorder()
+			if err := SetAuthCookies(set, req, token, tc.trusted); err != nil {
+				t.Fatal(err)
+			}
+			ClearAuthCookies(clear, req, tc.trusted)
+			for action, rec := range map[string]*httptest.ResponseRecorder{"set": set, "clear": clear} {
+				cookies := rec.Result().Cookies()
+				if len(cookies) != 3 {
+					t.Fatalf("%s: expected auth and both CSRF cookies, got %d", action, len(cookies))
+				}
+				for _, c := range cookies {
+					if c.Secure != tc.secure {
+						t.Errorf("%s %s: Secure = %v, want %v", action, c.Name, c.Secure, tc.secure)
+					}
+				}
 			}
 		})
 	}
@@ -65,7 +113,7 @@ func TestSetAuthCookies_HTTPSelfHost(t *testing.T) {
 	t.Setenv("COOKIE_DOMAIN", "192.168.5.5")
 
 	rec := httptest.NewRecorder()
-	if err := SetAuthCookies(rec, "test-token"); err != nil {
+	if err := SetAuthCookies(rec, httptest.NewRequest(http.MethodPost, "/", nil), "test-token", nil); err != nil {
 		t.Fatalf("SetAuthCookies: %v", err)
 	}
 
@@ -119,7 +167,7 @@ func TestSetAuthCookies_HTTPSProduction(t *testing.T) {
 	t.Setenv("COOKIE_DOMAIN", "app.example.com")
 
 	rec := httptest.NewRecorder()
-	if err := SetAuthCookies(rec, "test-token"); err != nil {
+	if err := SetAuthCookies(rec, httptest.NewRequest(http.MethodPost, "/", nil), "test-token", nil); err != nil {
 		t.Fatalf("SetAuthCookies: %v", err)
 	}
 
@@ -159,7 +207,7 @@ func legacyCSRFRequest(t *testing.T, authToken, csrfValue string) *http.Request 
 func cookieValues(t *testing.T, authToken string) map[string]string {
 	t.Helper()
 	rec := httptest.NewRecorder()
-	if err := SetAuthCookies(rec, authToken); err != nil {
+	if err := SetAuthCookies(rec, httptest.NewRequest(http.MethodPost, "/", nil), authToken, nil); err != nil {
 		t.Fatalf("SetAuthCookies: %v", err)
 	}
 	out := map[string]string{}

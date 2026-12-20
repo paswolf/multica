@@ -9,6 +9,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"strconv"
@@ -166,11 +167,40 @@ func cookieDomain() string {
 	return raw
 }
 
-// isSecureCookie reports whether session cookies should carry the Secure flag.
-// Derived from the scheme of FRONTEND_ORIGIN — browsers silently drop Secure
-// cookies received on a plain-HTTP page, so the flag has to track the actual
-// user-facing scheme rather than a coarser environment name.
-func isSecureCookie() bool {
+// Only trust the original, client-facing scheme when the immediate peer is
+// a configured reverse proxy. As with X-Forwarded-Host, the edge proxy must
+// overwrite any client-supplied value before other hops append theirs.
+func forwardedHTTPS(r *http.Request, trustedProxies []netip.Prefix) bool {
+	if len(trustedProxies) == 0 {
+		return false
+	}
+	proto, _, _ := strings.Cut(r.Header.Get("X-Forwarded-Proto"), ",")
+	if !strings.EqualFold(strings.TrimSpace(proto), "https") {
+		return false
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = strings.Trim(r.RemoteAddr, "[]")
+	}
+	addr, err := netip.ParseAddr(host)
+	if err != nil {
+		return false
+	}
+	addr = addr.Unmap()
+	for _, prefix := range trustedProxies {
+		if prefix.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
+// An HTTPS FRONTEND_ORIGIN still enforces Secure even behind a proxy that
+// doesn't forward the scheme. No header can downgrade it or a TLS connection.
+func isSecureCookie(r *http.Request, trustedProxies []netip.Prefix) bool {
+	if r.TLS != nil || forwardedHTTPS(r, trustedProxies) {
+		return true
+	}
 	raw := strings.TrimSpace(os.Getenv("FRONTEND_ORIGIN"))
 	if raw == "" {
 		return false
@@ -247,8 +277,8 @@ func verifyCSRFToken(presented string, sign func(nonce []byte) []byte) bool {
 
 // SetAuthCookies sets the HttpOnly auth cookie and both readable CSRF cookies
 // on the response.
-func SetAuthCookies(w http.ResponseWriter, token string) error {
-	secure := isSecureCookie()
+func SetAuthCookies(w http.ResponseWriter, r *http.Request, token string, trustedProxies []netip.Prefix) error {
+	secure := isSecureCookie(r, trustedProxies)
 	domain := cookieDomain()
 	ttl := AuthTokenTTL()
 	now := time.Now()
@@ -304,9 +334,9 @@ func SetAuthCookies(w http.ResponseWriter, token string) error {
 }
 
 // ClearAuthCookies removes the auth cookie and both CSRF cookies.
-func ClearAuthCookies(w http.ResponseWriter) {
+func ClearAuthCookies(w http.ResponseWriter, r *http.Request, trustedProxies []netip.Prefix) {
 	domain := cookieDomain()
-	secure := isSecureCookie()
+	secure := isSecureCookie(r, trustedProxies)
 
 	expire := func(name string, httpOnly bool) {
 		http.SetCookie(w, &http.Cookie{
