@@ -12,7 +12,7 @@ import { notificationPreferenceKeys } from "@multica/core/notification-preferenc
 import { useSessionPromptStore } from "@multica/core/session-prompt";
 import type { User, WorkspaceSubscriptionSummary } from "@multica/core/types";
 import { AutoArchivePromptDialog } from "../inbox/components/auto-archive-prompt-dialog";
-import { SourceBackfillModal } from "../onboarding";
+import { SourceBackfillModal } from "../onboarding/source-backfill-modal";
 import { renderWithI18n } from "../test/i18n";
 import { WorkspaceTrialNotices } from "./trial-notices";
 
