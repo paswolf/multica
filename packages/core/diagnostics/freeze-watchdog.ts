@@ -18,7 +18,7 @@
 // platform branch here.
 
 import { captureEvent } from "../analytics";
-import { getDiagnosticRoute } from "./diagnostic-context";
+import { bucketDiagnosticPath, getDiagnosticRoute } from "./diagnostic-context";
 
 // 2s is well above the normal switch/render cost (measured 50–600ms) and just
 // under Electron's renderer-hang threshold, so an event here means "the user
@@ -77,11 +77,10 @@ export function installFreezeWatchdog(): void {
  *
  * The desktop shell publishes its memory-router route, because
  * `location.pathname` there is the packaged `index.html` path and identifies
- * nothing. Web publishes no route and falls back to the real URL, which is
- * already the right answer.
+ * nothing. Web derives the same route template from the browser location.
  */
 function resolveDiagnosticPath(): string | undefined {
   const route = getDiagnosticRoute();
   if (route) return route;
-  return typeof location !== "undefined" ? location.pathname : undefined;
+  return typeof location !== "undefined" ? bucketDiagnosticPath(location.pathname) : undefined;
 }

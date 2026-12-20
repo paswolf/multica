@@ -1,21 +1,21 @@
 import { app, net } from "electron";
 import { execFile } from "child_process";
-import { createHash } from "crypto";
+import { createHash, verify } from "crypto";
 import { createReadStream, createWriteStream, existsSync } from "fs";
-import { chmod, mkdir, rename, rm } from "fs/promises";
+import { chmod, mkdir, mkdtemp, rename, rm } from "fs/promises";
 import { join, dirname } from "path";
 import { pipeline } from "stream/promises";
 import { tmpdir } from "os";
 import { Readable } from "stream";
 
-import { selectPlatformReleaseAssetName } from "./cli-release-asset";
+import releaseSigningKey from "../../../../server/internal/cli/paswolf-release.pem?raw";
+import { platformReleaseAssetName } from "./cli-release-asset";
 
 // Desktop prefers the bundled `multica` CLI shipped inside the app for
 // same-repo builds, but it can also repair or bootstrap a managed copy in
 // userData on first launch when the bundled binary is missing or unusable.
 
-const GITHUB_LATEST_BASE =
-  "https://github.com/multica-ai/multica/releases/latest/download";
+const RELEASE_REPO = "paswolf/multica";
 
 function binaryName(): string {
   return process.platform === "win32" ? "multica.exe" : "multica";
@@ -42,25 +42,39 @@ async function downloadToFile(url: string, dest: string): Promise<void> {
   await pipeline(nodeStream, createWriteStream(dest));
 }
 
-// Fetch goreleaser's published checksums.txt and parse it into a
-// filename → sha256 lookup. Format is `<hex>  <filename>` per line.
-async function fetchChecksums(): Promise<Map<string, string>> {
-  const url = `${GITHUB_LATEST_BASE}/checksums.txt`;
-  const res = await net.fetch(url, { redirect: "follow" });
+async function fetchReleaseAsset(url: string): Promise<Buffer> {
+  const res = await net.fetch(url);
   if (!res.ok) {
-    throw new Error(
-      `checksums.txt fetch failed: ${res.status} ${res.statusText}`,
-    );
+    throw new Error(`download failed: ${res.status} ${res.statusText}`);
   }
-  const text = await res.text();
-  const map = new Map<string, string>();
-  for (const rawLine of text.split("\n")) {
-    const line = rawLine.trim();
-    if (!line) continue;
-    const match = line.match(/^([a-f0-9]{64})\s+\*?(\S+)$/i);
-    if (match) map.set(match[2], match[1].toLowerCase());
+  return Buffer.from(await res.arrayBuffer());
+}
+
+async function latestReleaseTag(): Promise<string> {
+  const res = await net.fetch(`https://api.github.com/repos/${RELEASE_REPO}/releases/latest`);
+  if (!res.ok) {
+    throw new Error(`release lookup failed: ${res.status} ${res.statusText}`);
   }
-  return map;
+  const release = await res.json();
+  if (typeof release?.tag_name !== "string" || !/^v\d+\.\d+\.\d+-paswolf\.\d+$/.test(release.tag_name)) {
+    throw new Error("invalid fork release tag");
+  }
+  return release.tag_name;
+}
+
+async function fetchChecksum(base: string, assetName: string): Promise<string> {
+  const [manifest, signature] = await Promise.all([
+    fetchReleaseAsset(`${base}/checksums.txt`),
+    fetchReleaseAsset(`${base}/checksums.txt.sig`),
+  ]);
+  if (!verify("sha256", manifest, releaseSigningKey, signature)) {
+    throw new Error("release checksum signature verification failed");
+  }
+  for (const line of manifest.toString("utf8").split("\n")) {
+    const match = line.trim().match(/^([a-fA-F0-9]{64})\s+(\S+)$/);
+    if (match?.[2] === assetName) return match[1].toLowerCase();
+  }
+  throw new Error(`no checksum for ${assetName} in checksums.txt`);
 }
 
 async function sha256OfFile(path: string): Promise<string> {
@@ -92,18 +106,13 @@ async function extractArchive(archive: string, dest: string): Promise<void> {
 
 async function installFresh(): Promise<string> {
   const target = managedCliPath();
-  const checksums = await fetchChecksums();
-  const assetName = selectPlatformReleaseAssetName(checksums.keys());
-  const expectedChecksum = checksums.get(assetName);
-  if (!expectedChecksum) {
-    throw new Error(
-      `no checksum for ${assetName} in checksums.txt — refusing to install unverified binary`,
-    );
-  }
-  const url = `${GITHUB_LATEST_BASE}/${assetName}`;
+  const tag = await latestReleaseTag();
+  const base = `https://github.com/${RELEASE_REPO}/releases/download/${tag}`;
+  const assetName = platformReleaseAssetName(tag);
+  const expectedChecksum = await fetchChecksum(base, assetName);
+  const url = `${base}/${assetName}`;
 
-  const workDir = join(tmpdir(), `multica-cli-${Date.now()}`);
-  await mkdir(workDir, { recursive: true });
+  const workDir = await mkdtemp(join(tmpdir(), "multica-cli-"));
 
   try {
     const archivePath = join(workDir, assetName);

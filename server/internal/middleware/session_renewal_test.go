@@ -3,6 +3,7 @@ package middleware
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"testing"
 	"time"
 
@@ -117,7 +118,7 @@ func TestAuth_DoesNotRenewOnStateChangingMethods(t *testing.T) {
 			req := cookieRequest(method, token)
 			// Cookie-mode writes need a valid CSRF token to get past the gate.
 			rec := httptest.NewRecorder()
-			if err := auth.SetAuthCookies(rec, token); err != nil {
+			if err := auth.SetAuthCookies(rec, req, token, nil); err != nil {
 				t.Fatalf("SetAuthCookies: %v", err)
 			}
 			for _, c := range rec.Result().Cookies() {
@@ -243,6 +244,26 @@ func TestAuth_RenewedCookiesKeepTheirSecurityPosture(t *testing.T) {
 	}
 }
 
+func TestAuth_RenewalBehindHTTPSProxy(t *testing.T) {
+	t.Setenv("FRONTEND_ORIGIN", "")
+	req := cookieRequest(http.MethodGet, sessionToken(t, auth.AuthRenewThreshold()/2, "sid-proxy"))
+	req.RemoteAddr = "192.0.2.1:1234"
+	req.Header.Set("X-Forwarded-Proto", "https")
+	rec := httptest.NewRecorder()
+	Auth(nil, nil, nil, netip.MustParsePrefix("192.0.2.1/32"))(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})).ServeHTTP(rec, req)
+
+	if renewedAuthCookie(rec) == "" {
+		t.Fatal("expected a renewed session")
+	}
+	for _, c := range rec.Result().Cookies() {
+		if !c.Secure {
+			t.Errorf("renewed cookie %q missing Secure behind trusted HTTPS proxy", c.Name)
+		}
+	}
+}
+
 // csrfHeadersFor runs the real cookie-setting path for mintedFor and copies
 // both CSRF cookies onto req as the headers a browser would echo back.
 //
@@ -254,7 +275,7 @@ func TestAuth_RenewedCookiesKeepTheirSecurityPosture(t *testing.T) {
 func csrfHeadersFor(t *testing.T, req *http.Request, mintedFor string) {
 	t.Helper()
 	rec := httptest.NewRecorder()
-	if err := auth.SetAuthCookies(rec, mintedFor); err != nil {
+	if err := auth.SetAuthCookies(rec, req, mintedFor, nil); err != nil {
 		t.Fatalf("SetAuthCookies: %v", err)
 	}
 	// Clients prefer the session-bound cookie, so mirror that here: the one

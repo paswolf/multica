@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"strings"
 	"time"
 
@@ -89,7 +90,9 @@ func rejectDeniedUser(w http.ResponseWriter, r *http.Request, userID, email, aut
 // renewer knows it renewed. A group that mounts Auth without the CDN
 // middleware (the plugin bridge) would otherwise slide the session forward
 // while leaving the CDN policy pinned to the original login.
-func Auth(queries *db.Queries, patCache *auth.PATCache, cfSigner *auth.CloudFrontSigner) func(http.Handler) http.Handler {
+//
+// trustedProxies identifies peers allowed to report HTTPS for renewed cookies.
+func Auth(queries *db.Queries, patCache *auth.PATCache, cfSigner *auth.CloudFrontSigner, trustedProxies ...netip.Prefix) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			// X-Actor-Source is server-set only — any value supplied by
@@ -244,7 +247,7 @@ func Auth(queries *db.Queries, patCache *auth.PATCache, cfSigner *auth.CloudFron
 			// cookie, instead of being logged out on the anniversary of its
 			// login. No-op until the session drops below half its TTL
 			// (MUL-7436).
-			r = renewCookieSession(w, r, claims, fromCookie, cfSigner)
+			r = renewCookieSession(w, r, claims, fromCookie, cfSigner, trustedProxies)
 
 			next.ServeHTTP(w, r)
 		})

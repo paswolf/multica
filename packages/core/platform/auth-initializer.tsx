@@ -250,7 +250,7 @@ export function AuthInitializer({
         expired: false,
         accessNotAllowed: false,
       });
-      identifyAnalytics(user.id, { email: user.email, name: user.name });
+      identifyAnalytics(user.id);
       if (authRecoveryPendingRef.current) {
         authRecoveryPendingRef.current = false;
         // A network-not-ready boot can fail both auth and config requests;

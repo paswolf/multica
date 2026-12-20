@@ -347,7 +347,7 @@ function Get-WindowsCliArch {
 function Get-InstalledCliVersion {
     try {
         $firstLine = multica version 2>$null | Select-Object -First 1
-        if ("$firstLine" -match '\b(v?\d+(?:\.\d+)+)\b') {
+        if ("$firstLine" -match '^multica\s+(v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)(?:\s|$)') {
             $version = $Matches[1]
             if ($version -notlike 'v*') {
                 $version = "v$version"
@@ -362,6 +362,31 @@ function Get-InstalledCliVersion {
 # ---------------------------------------------------------------------------
 # CLI Installation
 # ---------------------------------------------------------------------------
+function Assert-ReleaseManifestSignature {
+    param([string]$Manifest, [string]$Signature)
+
+    # RSA public parameters from server/internal/cli/paswolf-release.pem.
+    # ImportParameters also works in Windows PowerShell 5.1.
+    $key = New-Object System.Security.Cryptography.RSAParameters
+    $key.Modulus = [Convert]::FromBase64String("wn64KEsMcHa9QJYUIcyGPSbfxAF0YVlDnmaMk1sVaT0CO9xfOrliGc1PHwTgV2dMkAqVJ5/LsF1HsbFHqcymLIIDqBJAVS+5k3cGp2IqMcAfL7YKCY8ij5WpxRXwObKR7FRFMZuM+krijF4Lb5IVuetUivG5dDqeCZxmsG0jqoYVB5OpEZH+UyaSAVSL+aXxM9vsoW073cZbSli3TS/hN8uybYNi32+ToKTZqUaKxGPY823lNLincH9GkNFmL177uqHPYC+SACF5kANthj94MhTQqYPqlBIamAd8pAbLuQIfmxtx6KD0Vv+g6U2/OYjJ2EbBukDjBv8nJkCP7xdVcdz5RcbL26V40urS5gfDZj/zoHY97liGalSttA/Envcy6fliWAY+cciXj40dCtjZTnnUdX8fRZQzEvRO8Q8WNH7RyaNvP1tSkV2Y6tb6PbsJ51K1iIJP6xxylGefiu3RIL0JFIahpD/tS0lZLMY8M9vO0RO/2dhepF8QgfBXYKd7")
+    $key.Exponent = [byte[]]@(1, 0, 1)
+    $rsa = if ($PSVersionTable.PSEdition -eq "Desktop") {
+        New-Object System.Security.Cryptography.RSACng
+    } else {
+        [System.Security.Cryptography.RSA]::Create()
+    }
+    try {
+        $rsa.ImportParameters($key)
+        if (-not $rsa.VerifyData([IO.File]::ReadAllBytes($Manifest), [IO.File]::ReadAllBytes($Signature),
+                [System.Security.Cryptography.HashAlgorithmName]::SHA256,
+                [System.Security.Cryptography.RSASignaturePadding]::Pkcs1)) {
+            throw "Release checksum signature verification failed."
+        }
+    } finally {
+        $rsa.Dispose()
+    }
+}
+
 function Install-CliBinary {
     Write-Info "Installing Multica CLI from GitHub Releases..."
 
@@ -376,72 +401,47 @@ function Install-CliBinary {
         Write-Fail "Could not determine latest release. Check your network connection."
     }
 
-    $version = $latest.TrimStart('v')
-    $url = "https://github.com/$CliRepo/releases/download/$latest/multica-cli-$version-windows-$arch.zip"
-    $tmpDir = Join-Path ([System.IO.Path]::GetTempPath()) "multica-install"
-
-    if (Test-Path $tmpDir) { Remove-Item $tmpDir -Recurse -Force }
+    $releaseAsset = "multica-cli-$($latest.TrimStart('v'))-windows-$arch.zip"
+    $base = "https://github.com/$CliRepo/releases/download/$latest"
+    $tmpDir = Join-Path ([IO.Path]::GetTempPath()) "multica-install-$([Guid]::NewGuid())"
     New-Item -ItemType Directory -Path $tmpDir | Out-Null
-
-    Write-Info "Downloading $url ..."
-    try {
-        Invoke-WebRequest -Uri $url -OutFile (Join-Path $tmpDir "multica.zip") -UseBasicParsing
-    } catch {
-        Remove-Item $tmpDir -Recurse -Force
-        Write-Fail "Failed to download CLI binary: $_"
-    }
-
-    # Verify SHA256 checksum
-    $checksumUrl = "https://github.com/$CliRepo/releases/download/$latest/checksums.txt"
-    try {
-        $checksums = Invoke-WebRequest -Uri $checksumUrl -UseBasicParsing -ErrorAction Stop
-        $checksumContent = if ($checksums.Content -is [byte[]]) {
-            [System.Text.Encoding]::UTF8.GetString($checksums.Content)
-        } else {
-            [string]$checksums.Content
-        }
-        $zipFile = Join-Path $tmpDir "multica.zip"
-        $actualHash = (Get-FileHash -Path $zipFile -Algorithm SHA256).Hash.ToLower()
-        $releaseAsset = "multica-cli-$version-windows-$arch.zip"
-        $legacyAsset = "multica_windows_$arch.zip"
-        $expectedLine = ($checksumContent -split "`r?`n") |
-            Where-Object {
-                $_ -match [regex]::Escape($releaseAsset) -or
-                $_ -match [regex]::Escape($legacyAsset)
-            } |
-            Select-Object -First 1
-        if ($expectedLine) {
-            $expectedHash = ($expectedLine -split "\s+")[0].ToLower()
-            if ($actualHash -ne $expectedHash) {
-                Remove-Item $tmpDir -Recurse -Force
-                Write-Fail "Checksum verification failed. Expected: $expectedHash, Got: $actualHash"
-            }
-            Write-Ok "Checksum verified"
-        } else {
-            Write-Warn "Could not find checksum entry for $releaseAsset - skipping verification."
-        }
-    } catch {
-        Write-Warn "Could not download checksums.txt - skipping verification."
-    }
-
-    Expand-Archive -Path (Join-Path $tmpDir "multica.zip") -DestinationPath $tmpDir -Force
-
     $binDir = Join-Path $env:USERPROFILE ".multica\bin"
-    if (-not (Test-Path $binDir)) {
+
+    try {
+        $manifest = Join-Path $tmpDir "checksums.txt"
+        $signature = Join-Path $tmpDir "checksums.txt.sig"
+        Invoke-WebRequest -Uri "$base/checksums.txt" -OutFile $manifest -UseBasicParsing
+        Invoke-WebRequest -Uri "$base/checksums.txt.sig" -OutFile $signature -UseBasicParsing
+        Assert-ReleaseManifestSignature -Manifest $manifest -Signature $signature
+
+        $pattern = '^([0-9a-fA-F]{64})\s+' + [regex]::Escape($releaseAsset) + '\s*$'
+        $entries = @(Select-String -LiteralPath $manifest -Pattern $pattern -CaseSensitive)
+        if ($entries.Count -ne 1) {
+            throw "Missing or invalid checksum for $releaseAsset."
+        }
+        $expectedHash = $entries[0].Matches[0].Groups[1].Value
+
+        $zipFile = Join-Path $tmpDir "multica.zip"
+        Write-Info "Downloading $base/$releaseAsset ..."
+        Invoke-WebRequest -Uri "$base/$releaseAsset" -OutFile $zipFile -UseBasicParsing
+        if ((Get-FileHash -LiteralPath $zipFile -Algorithm SHA256).Hash -ne $expectedHash) {
+            throw "Checksum verification failed for $releaseAsset."
+        }
+
+        Expand-Archive -LiteralPath $zipFile -DestinationPath $tmpDir -Force
+        $exeSrc = Join-Path $tmpDir "multica.exe"
+        if (-not (Test-Path $exeSrc)) {
+            $exeSrc = Get-ChildItem -Path $tmpDir -Filter "multica.exe" -Recurse | Select-Object -First 1 -ExpandProperty FullName
+        }
+        if (-not $exeSrc) {
+            throw "multica.exe not found in downloaded archive."
+        }
+
         New-Item -ItemType Directory -Path $binDir -Force | Out-Null
-    }
-
-    $exeSrc = Join-Path $tmpDir "multica.exe"
-    if (-not (Test-Path $exeSrc)) {
-        $exeSrc = Get-ChildItem -Path $tmpDir -Filter "multica.exe" -Recurse | Select-Object -First 1 -ExpandProperty FullName
-    }
-    if (-not $exeSrc -or -not (Test-Path $exeSrc)) {
+        Copy-Item $exeSrc (Join-Path $binDir "multica.exe") -Force
+    } finally {
         Remove-Item $tmpDir -Recurse -Force
-        Write-Fail "multica.exe not found in downloaded archive."
     }
-
-    Copy-Item $exeSrc (Join-Path $binDir "multica.exe") -Force
-    Remove-Item $tmpDir -Recurse -Force
 
     Add-ToUserPath $binDir
     Write-Ok "Multica CLI installed to $binDir\multica.exe"
@@ -563,8 +563,11 @@ function Install-Server {
         $content = $content -replace '^JWT_SECRET=.*', "JWT_SECRET=$jwt"
         $content = $content -replace '^POSTGRES_PASSWORD=.*', "POSTGRES_PASSWORD=$pgpass"
         $content = $content -replace '^(DATABASE_URL=postgres://[^:]+:)[^@]*(@.*)', "`${1}$pgpass`${2}"
+        $content = @($content -notmatch '^(DO_NOT_TRACK|ANALYTICS_DISABLED|MULTICA_VCS_INTEGRATION_ENABLED|MULTICA_THEME_REGISTRY_URL)=')
+        $content += 'DO_NOT_TRACK=1', 'ANALYTICS_DISABLED=true',
+            'MULTICA_VCS_INTEGRATION_ENABLED=false', 'MULTICA_THEME_REGISTRY_URL=off'
         $content | Set-Content ".env"
-        Write-Ok "Generated .env with random JWT_SECRET and POSTGRES_PASSWORD"
+        Write-Ok "Generated .env with random secrets and fork privacy defaults"
     } else {
         Write-Ok "Using existing .env"
     }

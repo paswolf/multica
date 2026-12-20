@@ -77,11 +77,11 @@ Todas as ferramentas da tabela se conectam da mesma forma: o daemon do Multica e
 2. No mesmo computador, abra o [Multica Desktop](/desktop-app), que conecta o computador automaticamente, ou instale a CLI e inicie o daemon:
 
    ```bash
-   curl -fsSL https://raw.githubusercontent.com/multica-ai/multica/main/scripts/install.sh | bash
+   curl -fsSL https://raw.githubusercontent.com/paswolf/multica/local/stable/scripts/install.sh | bash
    multica setup
    ```
 
-   No Windows, use `irm https://raw.githubusercontent.com/multica-ai/multica/main/scripts/install.ps1 | iex` na primeira linha. Instâncias auto-hospedadas usam os comandos em [Guia rápido de auto-hospedagem](/self-host-quickstart).
+   No Windows, use `irm https://raw.githubusercontent.com/paswolf/multica/local/stable/scripts/install.ps1 | iex` na primeira linha. Instâncias auto-hospedadas usam os comandos em [Guia rápido de auto-hospedagem](/self-host-quickstart).
 3. Verifique se a ferramenta aparece como um runtime sob aquele computador na página **Runtimes** ou com `multica runtime list`. Após instalar outra ferramenta, execute `multica daemon restart` ou reabra o Desktop.
 4. [Crie um agente](/agents-create) naquele runtime e atribua uma tarefa a ele.
 

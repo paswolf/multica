@@ -7,7 +7,7 @@
 Give this instruction to your AI agent:
 
 ```
-Fetch https://github.com/multica-ai/multica/blob/main/CLI_INSTALL.md and follow the instructions to install Multica CLI, log in, and start the daemon on this machine.
+Fetch https://github.com/paswolf/multica/blob/local/stable/CLI_INSTALL.md and follow the instructions to install Multica CLI, log in, and start the daemon on this machine.
 ```
 
 ---
@@ -20,49 +20,19 @@ Run:
 multica version
 ```
 
-- **If it prints a version string** (e.g. `multica v0.x.x`): skip to **Step 3**.
+- **If the installed version is a [paswolf release](https://github.com/paswolf/multica/releases)**: skip to **Step 3**. If it is an upstream installation, have the user remove it with its original package manager before continuing to **Step 2**.
 - **If command not found**: continue to **Step 2**.
 
 ---
 
 ## Step 2: Install the Multica CLI
 
-> **Windows users:** Skip to [Option C: Windows (PowerShell)](#option-c-windows-powershell) below.
+### macOS/Linux
 
-### Option A: Homebrew (preferred — macOS/Linux)
-
-Check if Homebrew is available:
+The installer detects the OS and CPU architecture and downloads the matching CLI archive from [paswolf/multica releases](https://github.com/paswolf/multica/releases).
 
 ```bash
-which brew
-```
-
-If `brew` is found, install via Homebrew:
-
-```bash
-brew install multica-ai/tap/multica
-```
-
-Then verify:
-
-```bash
-multica version
-```
-
-If the version prints successfully, skip to **Step 3**.
-
-To upgrade later, run:
-
-```bash
-brew upgrade multica-ai/tap/multica
-```
-
-### Option B: Download from GitHub Releases (macOS/Linux, no Homebrew)
-
-Without Homebrew, the installer detects the OS and CPU architecture and downloads the matching CLI archive from GitHub Releases.
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/multica-ai/multica/main/scripts/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/paswolf/multica/local/stable/scripts/install.sh | bash
 ```
 
 Verify the installation in your shell:
@@ -73,12 +43,12 @@ multica version
 
 If the command is missing, check that the installation directory printed by the script is on your `PATH`. If it installed to `~/.local/bin`, you may need to restart your shell.
 
-### Option C: Windows (PowerShell)
+### Windows (PowerShell)
 
 Run in PowerShell (no admin required):
 
 ```powershell
-irm https://raw.githubusercontent.com/multica-ai/multica/main/scripts/install.ps1 | iex
+irm https://raw.githubusercontent.com/paswolf/multica/local/stable/scripts/install.ps1 | iex
 ```
 
 This downloads the latest Windows binary from GitHub Releases, installs it to `%USERPROFILE%\.multica\bin\`, and adds it to your user PATH.

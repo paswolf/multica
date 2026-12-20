@@ -4,6 +4,7 @@
 import { act, render, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { identify } from "../analytics";
 import { setApiInstance } from "../api";
 import { ApiClient, ApiError } from "../api/client";
 import { configStore } from "../config";
@@ -136,6 +137,12 @@ afterEach(() => {
 });
 
 describe("AuthInitializer recovery", () => {
+  it("resumes a session without disclosing email or display name to analytics", async () => {
+    renderInitializer({ api: makeApi() });
+    await waitFor(() => expect(identify).toHaveBeenCalledWith(fakeUser.id));
+    expect(identify).toHaveBeenCalledTimes(1);
+  });
+
   it("keeps self-host commands available when an older API omits the target", async () => {
     renderInitializer({ api: makeApiWithConfigResponse({
       daemon_server_url: " https://api.example.com/// ",

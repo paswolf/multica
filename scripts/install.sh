@@ -223,41 +223,6 @@ detect_os() {
 # ---------------------------------------------------------------------------
 # CLI Installation
 # ---------------------------------------------------------------------------
-_dump_brew_log() {
-  local log="$1"
-  if [ -s "$log" ]; then
-    warn "Homebrew output (last 80 lines):"
-    tail -n 80 "$log" | sed 's/^/  /' >&2
-  fi
-}
-
-install_cli_brew() {
-  info "Installing Multica CLI via Homebrew..."
-  local brew_log
-  brew_log=$(mktemp)
-  if ! brew tap multica-ai/tap >"$brew_log" 2>&1; then
-    warn "Failed to add Homebrew tap. Falling back to GitHub Releases binary install."
-    _dump_brew_log "$brew_log"
-    rm -f "$brew_log"
-    return 1
-  fi
-  # brew install exits non-zero if already installed on older Homebrew versions
-  if ! brew install "$BREW_PACKAGE" >"$brew_log" 2>&1; then
-    if brew list "$BREW_PACKAGE" >/dev/null 2>&1; then
-      rm -f "$brew_log"
-      ok "Multica CLI already installed via Homebrew"
-    else
-      warn "Failed to install multica via Homebrew. Falling back to GitHub Releases binary install."
-      _dump_brew_log "$brew_log"
-      rm -f "$brew_log"
-      return 1
-    fi
-  else
-    rm -f "$brew_log"
-    ok "Multica CLI installed via Homebrew"
-  fi
-}
-
 install_cli_binary() {
   info "Installing Multica CLI from GitHub Releases..."
 
@@ -268,16 +233,43 @@ install_cli_binary() {
     fail "Could not determine latest release. Check your network connection."
   fi
 
-  local version="${latest#v}"
-  local url="$CLI_REPO_WEB_URL/releases/download/${latest}/multica-cli-${version}-${OS}-${ARCH}.tar.gz"
-  local tmp_dir
+  command_exists openssl || fail "OpenSSL is required to verify the CLI release."
+  (
+  local asset="multica-cli-${latest#v}-${OS}-${ARCH}.tar.gz"
+  local base="$CLI_REPO_WEB_URL/releases/download/$latest"
+  local tmp_dir expected actual
   tmp_dir=$(mktemp -d)
+  trap 'rm -rf "$tmp_dir"' EXIT
 
-  info "Downloading $url ..."
-  if ! curl -fsSL "$url" -o "$tmp_dir/multica.tar.gz"; then
-    rm -rf "$tmp_dir"
-    fail "Failed to download CLI binary."
+  curl -fsSL "$base/checksums.txt" -o "$tmp_dir/checksums.txt" ||
+    fail "Could not download checksums.txt."
+  curl -fsSL "$base/checksums.txt.sig" -o "$tmp_dir/checksums.txt.sig" ||
+    fail "Could not download checksums.txt.sig."
+
+  # Standalone installer: keep this key in sync with paswolf-release.pem.
+  if ! openssl dgst -sha256 -verify /dev/stdin -signature "$tmp_dir/checksums.txt.sig" "$tmp_dir/checksums.txt" >/dev/null <<'PEM'
+-----BEGIN PUBLIC KEY-----
+MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAwn64KEsMcHa9QJYUIcyG
+PSbfxAF0YVlDnmaMk1sVaT0CO9xfOrliGc1PHwTgV2dMkAqVJ5/LsF1HsbFHqcym
+LIIDqBJAVS+5k3cGp2IqMcAfL7YKCY8ij5WpxRXwObKR7FRFMZuM+krijF4Lb5IV
+uetUivG5dDqeCZxmsG0jqoYVB5OpEZH+UyaSAVSL+aXxM9vsoW073cZbSli3TS/h
+N8uybYNi32+ToKTZqUaKxGPY823lNLincH9GkNFmL177uqHPYC+SACF5kANthj94
+MhTQqYPqlBIamAd8pAbLuQIfmxtx6KD0Vv+g6U2/OYjJ2EbBukDjBv8nJkCP7xdV
+cdz5RcbL26V40urS5gfDZj/zoHY97liGalSttA/Envcy6fliWAY+cciXj40dCtjZ
+TnnUdX8fRZQzEvRO8Q8WNH7RyaNvP1tSkV2Y6tb6PbsJ51K1iIJP6xxylGefiu3R
+IL0JFIahpD/tS0lZLMY8M9vO0RO/2dhepF8QgfBXYKd7AgMBAAE=
+-----END PUBLIC KEY-----
+PEM
+  then
+    fail "Release checksum signature verification failed."
   fi
+
+  expected=$(awk -v asset="$asset" '$2 == asset && NF == 2 { print tolower($1) }' "$tmp_dir/checksums.txt")
+  [[ "$expected" =~ ^[0-9a-f]{64}$ ]] || fail "Missing or invalid checksum for $asset."
+  info "Downloading $base/$asset ..."
+  curl -fsSL "$base/$asset" -o "$tmp_dir/multica.tar.gz" || fail "Failed to download CLI binary."
+  actual=$(openssl dgst -sha256 -r "$tmp_dir/multica.tar.gz")
+  [ "${actual%% *}" = "$expected" ] || fail "Checksum verification failed for $asset."
 
   tar -xzf "$tmp_dir/multica.tar.gz" -C "$tmp_dir" multica
 
@@ -293,15 +285,17 @@ install_cli_binary() {
     mkdir -p "$bin_dir"
     mv "$tmp_dir/multica" "$bin_dir/multica"
     chmod +x "$bin_dir/multica"
-    # Add to PATH if not already there
-    if ! echo "$PATH" | tr ':' '\n' | grep -q "^$bin_dir$"; then
-      export PATH="$bin_dir:$PATH"
+    # Persist PATH in shell startup files; update the running installer below.
+    if [[ ":$PATH:" != *":$bin_dir:"* ]]; then
       add_to_path "$bin_dir"
     fi
   fi
 
-  rm -rf "$tmp_dir"
   ok "Multica CLI installed to $bin_dir/multica"
+  )
+  if ! command_exists multica && [ -x "$HOME/.local/bin/multica" ]; then
+    export PATH="$HOME/.local/bin:$PATH"
+  fi
 }
 
 add_to_path() {
@@ -377,18 +371,10 @@ pull_official_selfhost_images() {
   exit 1
 }
 
-upgrade_cli_brew() {
-  info "Upgrading Multica CLI via Homebrew..."
-  brew update 2>/dev/null || true
-  if brew upgrade "$BREW_PACKAGE" 2>/dev/null; then
-    ok "Multica CLI upgraded via Homebrew"
-  else
-    # brew upgrade exits non-zero if already up to date
-    ok "Multica CLI is already the latest version"
-  fi
-}
-
 install_cli() {
+  if command_exists brew && brew list "$BREW_PACKAGE" >/dev/null 2>&1; then
+    fail "Upstream's Homebrew package is installed. Remove it with 'brew uninstall $BREW_PACKAGE', then re-run this installer."
+  fi
   if command_exists multica; then
     local current_ver
     # `multica version` outputs "multica 0.3.23 (commit: f46b929eb, built: 2026-06-16T10:11:56Z)" — extract just the version
@@ -415,9 +401,6 @@ install_cli() {
     fi
 
     info "Multica CLI $current_ver installed, latest is $latest_ver — upgrading..."
-    if command_exists brew && brew list "$BREW_PACKAGE" >/dev/null 2>&1; then
-      fail "The installed Multica CLI comes from upstream's Homebrew tap. Remove it with 'brew uninstall $BREW_PACKAGE', then re-run this installer."
-    fi
     install_cli_binary
 
     local new_ver
@@ -505,7 +488,13 @@ setup_server() {
       sed -i "s/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=$pgpass/" .env
       sed -i -E "s#^(DATABASE_URL=postgres://[^:]+:)[^@]*(@.*)#\1$pgpass\2#" .env
     fi
-    ok "Generated .env with random JWT_SECRET and POSTGRES_PASSWORD"
+    # Replace empty upstream defaults; leave existing installations untouched.
+    sed -E '/^(DO_NOT_TRACK|ANALYTICS_DISABLED|MULTICA_VCS_INTEGRATION_ENABLED|MULTICA_THEME_REGISTRY_URL)=/d' .env > .env.private
+    printf '%s\n' 'DO_NOT_TRACK=1' 'ANALYTICS_DISABLED=true' \
+      'MULTICA_VCS_INTEGRATION_ENABLED=false' 'MULTICA_THEME_REGISTRY_URL=off' >> .env.private
+    cat .env.private > .env
+    rm .env.private
+    ok "Generated .env with random secrets and fork privacy defaults"
   else
     ok "Using existing .env"
   fi
