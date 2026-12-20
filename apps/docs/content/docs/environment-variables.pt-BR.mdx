@@ -198,7 +198,7 @@ Use `ATTACHMENT_DOWNLOAD_MODE=proxy` quando o endpoint — um MinIO interno, por
 | `RATE_LIMIT_API_UNAUTHENTICATED_PER_HOUR` | `0` | Falhas de autenticação por hora de um mesmo IP de cliente antes de a API responder `429` em vez de `401`; `0` é ilimitado |
 | `RATE_LIMIT_API_ACTION` | `enforce` | `enforce` recusa com `429` as requisições além dos limites `RATE_LIMIT_API_*`; `observe` apenas as reporta nas métricas e nos headers `X-RateLimit-*`; `off` os desliga |
 | `RATE_LIMIT_TRUSTED_PROXIES` | vazio | CIDRs de proxies confiáveis, separados por vírgula, autorizados a fornecer `X-Forwarded-For` |
-| `MULTICA_TRUSTED_PROXIES` | vazio | CIDRs de proxies confiáveis para webhooks de automação e conexões em tempo real |
+| `MULTICA_TRUSTED_PROXIES` | vazio | CIDRs de proxies confiáveis para webhooks de automação, conexões em tempo real e detecção de HTTPS para cookies `Secure`. O proxy de borda deve sobrescrever o `X-Forwarded-Proto` enviado pelo cliente. |
 
 Implantações atrás de um proxy reverso devem listar seus intervalos reais de proxy. Não confie indistintamente em todas as origens, pois clientes podem falsificar IPs encaminhados.
 
@@ -500,6 +500,8 @@ Algumas regras de valores:
 A telemetria própria de instâncias self-hosted envia um snapshot no nível da implantação por dia UTC para o endpoint fixo e não configurável `https://telemetry.multica.ai/v1/telemetry/events`. Ela contém a versão oficial do release; contagens agrupadas em faixas de espaços de trabalho, membros humanos distintos, agentes ativos e daemons ativos nas últimas 24 horas; contagens agregadas de execuções das 24 horas anteriores; e contagens em faixas de membros que abriram o app web ou desktop autenticado e de membros que iniciaram pessoalmente uma execução de agente (atribuição, menção, comentário, chat, execução manual ou reexecução — não automação nem delegação entre agentes) nos últimos 1, 7 e 28 dias UTC completos. Membros são contados por implantação e nunca são identificados. Nunca inclui nomes, endereços ou domínios de e-mail, endereços IP, identificadores de negócio, detalhes de host/dispositivo, repositórios, modelos/plugins, prompts/saídas, comentários/chats, caminhos, dados de tokens/custos, credenciais, erros, stacks ou logs. É usada apenas para entender a adoção de versões self-hosted, faixas de tamanho das implantações, uso agregado e atividade de membros — não para cobrança, licenciamento, autenticação ou decisões de segurança.
 
 `DO_NOT_TRACK` e `ANALYTICS_DISABLED` são independentes. A primeira controla esse snapshot anônimo próprio; a segunda controla a integração opcional com o PostHog.
+
+Definir `POSTHOG_API_KEY` no servidor da API ativa o envio de eventos de uso e relatórios de exceções do navegador (mensagens e rastros de pilha), a menos que `ANALYTICS_DISABLED` seja `true` ou `1`. Ao contrário do snapshot anônimo, os eventos do PostHog podem incluir IDs de usuário e de espaço de trabalho. Quando a cobrança está ativa, o servidor também envia `trial_started`, `checkout_started` e `checkout_completed`. Esses eventos podem incluir plano, período de cobrança, número de assentos ou pacotes, moeda, valor e origem do acionamento.
 
 ## Próximos passos
 

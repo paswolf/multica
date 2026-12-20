@@ -11,9 +11,7 @@ import (
 )
 
 // Indirections over the real release / version helpers so tests can run the
-// auto-update loop deterministically without reaching out to GitHub or
-// shelling out to brew/curl. Mirrors the pattern used at the top of daemon.go
-// for `isBrewInstall` / `getBrewPrefix` / `matchKnownBrewPrefix`.
+// auto-update loop deterministically without reaching out to GitHub.
 var (
 	fetchLatestRelease = cli.FetchLatestRelease
 	isReleaseVersion   = cli.IsReleaseVersion
@@ -95,7 +93,7 @@ var selfReloadProbeTimeout = 10 * time.Second
 // which is what keeps them from racing each other into triggerRestart:
 //
 //   - tryAutoUpdate: poll GitHub for a newer release and, when the daemon is
-//     idle, run the same brew-or-download upgrade as the server-triggered path.
+//     idle, download it just like the server-triggered path.
 //   - trySelfReload: notice that the binary on disk was replaced out of band
 //     and re-exec into it.
 //
@@ -293,8 +291,8 @@ func (d *Daemon) tryAutoUpdate(ctx context.Context) {
 // trySelfReload restarts the daemon when the multica binary on disk no longer
 // reports the version compiled into this process.
 //
-// This is the out-of-band half of self-update. `brew upgrade multica`, a
-// re-download, or a developer's `make build` all replace the binary at the same
+// This is the out-of-band half of self-update. A manual download or a
+// developer's `make build` can replace the binary at the same
 // path, and the daemon then keeps serving the version it booted with: its own
 // version string is frozen at compile time, and the pinned-path self-heal in
 // resolveAgentEntry only fires when a path *vanishes*, which an in-place
@@ -302,7 +300,7 @@ func (d *Daemon) tryAutoUpdate(ctx context.Context) {
 //
 // tryAutoUpdate does eventually recover the most common shape of this — the
 // running version is older than the latest release, so it re-runs the upgrade
-// (a no-op under brew) and restarts. What it cannot recover is the rest:
+// and restarts. What it cannot recover is the rest:
 // self-hosted daemons where auto-update is default-off (MUL-2381), dev builds
 // skipped by isReleaseVersion, and installing something GitHub doesn't consider
 // newer (a deliberate downgrade, or an intermediate version). It is also up to

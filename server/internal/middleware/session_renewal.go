@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -43,7 +44,7 @@ func SessionRenewed(r *http.Request) bool {
 // Every failure below is non-fatal and silent to the caller: the session that
 // authenticated this request is still valid for at least another TTL/2, so a
 // failed renewal costs one more chance at it, not the session.
-func renewCookieSession(w http.ResponseWriter, r *http.Request, claims jwt.MapClaims, fromCookie bool, cfSigner *auth.CloudFrontSigner) *http.Request {
+func renewCookieSession(w http.ResponseWriter, r *http.Request, claims jwt.MapClaims, fromCookie bool, cfSigner *auth.CloudFrontSigner, trustedProxies []netip.Prefix) *http.Request {
 	if !fromCookie || !auth.IsSafeMethod(r.Method) {
 		return r
 	}
@@ -59,7 +60,7 @@ func renewCookieSession(w http.ResponseWriter, r *http.Request, claims jwt.MapCl
 
 	// Headers must be written before the handler starts the response body,
 	// which is why this runs ahead of next.ServeHTTP rather than after.
-	if err := auth.SetAuthCookies(w, token); err != nil {
+	if err := auth.SetAuthCookies(w, r, token, trustedProxies); err != nil {
 		slog.Warn("auth: failed to set renewed session cookies", "path", r.URL.Path, "error", err)
 		return r
 	}

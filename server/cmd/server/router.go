@@ -2018,7 +2018,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 	// /v1 prevents the Public API from accepting session cookies.
 	r.Group(func(r chi.Router) {
 		r.Use(apiRateLimiter.AuthFailures)
-		r.Use(middleware.Auth(queries, patCache, cfSigner))
+		r.Use(middleware.Auth(queries, patCache, cfSigner, signupConfig.TrustedProxies...))
 		r.Use(apiRateLimiter.Middleware)
 		r.Route(pluginBridgePrefix, func(r chi.Router) {
 			registerPluginActionRoutes(r, h)
@@ -2030,7 +2030,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 
 	r.Group(func(r chi.Router) {
 		r.Use(apiRateLimiter.AuthFailures)
-		r.Use(middleware.Auth(queries, patCache, cfSigner))
+		r.Use(middleware.Auth(queries, patCache, cfSigner, signupConfig.TrustedProxies...))
 		r.Use(apiRateLimiter.Middleware)
 		r.Use(middleware.RefreshCloudFrontCookies(cfSigner))
 

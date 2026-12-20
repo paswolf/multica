@@ -7,13 +7,13 @@ This document is designed for AI agents to execute. Follow these steps exactly t
 - Git, curl, OpenSSL, Docker, and Docker Compose v2 or later on macOS or Linux
 - At least one [supported AI coding tool](https://multica.ai/docs/install-agent-runtime) on `PATH` and signed in, such as `claude` or `codex`
 
-Run setup in a local terminal outside Multica-managed agent runs. The installer can download the CLI from GitHub Releases without Homebrew. The manual steps below use Make and Homebrew.
+Run setup in a local terminal outside Multica-managed agent runs. The manual steps below also require Make.
 
 ## Install
 
 ```bash
 # Install CLI + provision self-host server
-curl -fsSL https://raw.githubusercontent.com/multica-ai/multica/main/scripts/install.sh | bash -s -- --with-server
+curl -fsSL https://raw.githubusercontent.com/paswolf/multica/local/stable/scripts/install.sh | bash -s -- --with-server
 
 # Configure CLI for localhost, authenticate, and start daemon
 multica setup self-host
@@ -29,15 +29,15 @@ Wait for the server output `✓ Multica server is running and CLI is ready!` bef
 ## Alternative: Manual Setup
 
 ```bash
-git clone https://github.com/multica-ai/multica.git
+git clone --branch local/stable https://github.com/paswolf/multica.git
 cd multica
 make selfhost
-brew install multica-ai/tap/multica
+bash scripts/install.sh
 multica setup self-host
 ```
 
 The `multica setup self-host` command will:
-1. Check the backend and save the [resolved addresses](https://github.com/multica-ai/multica/blob/main/CLI_AND_DAEMON.md#setup). With no URL overrides or saved addresses, these are `http://localhost:8080` and `http://localhost:3000`.
+1. Check the backend and save the [resolved addresses](https://github.com/paswolf/multica/blob/local/stable/CLI_AND_DAEMON.md#setup). With no URL overrides or saved addresses, these are `http://localhost:8080` and `http://localhost:3000`.
 2. Open a browser for login. Use the emailed code when SMTP or Resend is configured. Otherwise, read the generated code from the backend logs.
 3. Discover workspaces automatically
 4. Start the daemon in the background

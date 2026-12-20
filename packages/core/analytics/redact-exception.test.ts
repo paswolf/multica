@@ -8,10 +8,11 @@ describe("redactText", () => {
     );
   });
 
-  it("strips URL query strings that may carry tokens, keeping host + path", () => {
+  it("strips absolute and relative URLs including private path segments", () => {
     expect(
-      redactText("fetch failed https://api.multica.ai/issues?token=abc123secret"),
-    ).toBe("fetch failed https://api.multica.ai/issues?[redacted]");
+      redactText("fetch failed https://example.test/acme/issues/ABC-1?token=private"),
+    ).toBe("fetch failed [redacted]");
+    expect(redactText("redirect: /login?cli_state=private")).toBe("redirect: [redacted]");
   });
 
   it("redacts long opaque tokens (JWT / API key / uuid)", () => {

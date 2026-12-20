@@ -78,6 +78,76 @@ foreach ($required in @(
 # ---------------------------------------------------------------------------
 $definitions = Get-InstallerDefinitions
 
+function Test-SignedCliInstall {
+    $fixture = Join-Path ([IO.Path]::GetTempPath()) "multica-verify-$([Guid]::NewGuid())"
+    New-Item -ItemType Directory -Path $fixture | Out-Null
+    $profileDir = $env:USERPROFILE
+    $env:USERPROFILE = $fixture
+    $key = if ($PSVersionTable.PSEdition -eq "Desktop") {
+        New-Object System.Security.Cryptography.RSACng
+    } else {
+        [System.Security.Cryptography.RSA]::Create()
+    }
+    try {
+        $params = $key.ExportParameters($false)
+        $modulus = [Convert]::ToBase64String($params.Modulus)
+        $testDefinitions = $definitions -replace '(?<=\$key\.Modulus = \[Convert\]::FromBase64String\(")[^"]+', $modulus
+        Invoke-Expression $testDefinitions
+        function Get-WindowsCliArch { "amd64" }
+        function Get-LatestVersion { param($Repo) "v0.3.2-paswolf.1" }
+        function Add-ToUserPath { param($Dir) }
+        function Invoke-WebRequest {
+            param($Uri, $OutFile, [switch]$UseBasicParsing)
+            Copy-Item -LiteralPath (Join-Path $fixture ($Uri.Split("/")[-1])) -Destination $OutFile
+        }
+
+        $asset = "multica-cli-0.3.2-paswolf.1-windows-amd64.zip"
+        $archive = Join-Path $fixture $asset
+        $exe = Join-Path $fixture "multica.exe"
+        $manifest = Join-Path $fixture "checksums.txt"
+        $signature = Join-Path $fixture "checksums.txt.sig"
+        Set-Content -LiteralPath $exe -Value "verified binary"
+        Compress-Archive -LiteralPath $exe -DestinationPath $archive
+        $hash = (Get-FileHash -LiteralPath $archive).Hash
+        $installed = Join-Path $fixture ".multica/bin/multica.exe"
+
+        foreach ($case in @("valid", "missing-manifest", "missing-signature", "tampered-manifest", "missing-entry", "tampered-archive")) {
+            $entry = if ($case -eq "missing-entry") { "$asset.old" } else { $asset }
+            Set-Content -LiteralPath $manifest -Value "$hash  $entry" -Encoding ASCII
+            $sig = $key.SignData([IO.File]::ReadAllBytes($manifest),
+                [System.Security.Cryptography.HashAlgorithmName]::SHA256,
+                [System.Security.Cryptography.RSASignaturePadding]::Pkcs1)
+            [IO.File]::WriteAllBytes($signature, $sig)
+            switch ($case) {
+                "missing-manifest" { Remove-Item $manifest }
+                "missing-signature" { Remove-Item $signature }
+                "tampered-manifest" { Add-Content -LiteralPath $manifest -Value "# tampered" }
+                "tampered-archive" { Add-Content -LiteralPath $archive -Value "tampered" }
+            }
+            $errorMessage = $null
+            try {
+                Install-CliBinary
+            } catch {
+                $errorMessage = $_.Exception.Message
+            }
+            if ($case -eq "valid") {
+                if ($errorMessage -or (Get-Content -LiteralPath $installed) -ne "verified binary") {
+                    Fail-Test "signed CLI did not install: $errorMessage"
+                }
+                Set-Content -LiteralPath $installed -Value "keep installed binary"
+            } elseif (-not $errorMessage -or (Get-Content -LiteralPath $installed) -ne "keep installed binary") {
+                Fail-Test "[$case] unverified CLI was not rejected before replacement"
+            }
+        }
+    } finally {
+        $key.Dispose()
+        $env:USERPROFILE = $profileDir
+        Remove-Item $fixture -Recurse -Force
+    }
+}
+
+Test-SignedCliInstall
+
 $portReaderCases = @(
     @{ Label = "loopback binding"; Output = @("127.0.0.1:9500"); Expected = "9500" }
     @{ Label = "wildcard binding"; Output = @("0.0.0.0:9600"); Expected = "9600" }
@@ -294,6 +364,10 @@ function Invoke-InstallerCase {
         "FRONTEND_PORT=3000"
         "JWT_SECRET=change-me-in-production"
         "POSTGRES_PASSWORD=multica"
+        "DO_NOT_TRACK="
+        "ANALYTICS_DISABLED="
+        "MULTICA_VCS_INTEGRATION_ENABLED="
+        "MULTICA_THEME_REGISTRY_URL="
     )
     if ($Case.Mutation) {
         foreach ($key in $Case.Mutation.Keys) {
@@ -303,8 +377,10 @@ function Invoke-InstallerCase {
             }
         }
     }
-    $envLines | Set-Content -Path (Join-Path $workDir ".env") -Encoding UTF8
-    Copy-Item (Join-Path $workDir ".env") (Join-Path $workDir ".env.example")
+    $envLines | Set-Content -Path (Join-Path $workDir ".env.example") -Encoding UTF8
+    if (-not $Case.ContainsKey("Fresh")) {
+        Copy-Item (Join-Path $workDir ".env.example") (Join-Path $workDir ".env")
+    }
     New-Item -ItemType File -Path (Join-Path $workDir "docker-compose.selfhost.yml") -Force | Out-Null
 
     $probeLog = Join-Path $workDir "probes.log"
@@ -338,8 +414,9 @@ function Invoke-InstallerCase {
     }
 
     $probes = @(Get-Content $probeLog)
+    $settings = @(Get-Content (Join-Path $workDir ".env") -ErrorAction SilentlyContinue)
     Remove-Item $workDir -Recurse -Force -ErrorAction SilentlyContinue
-    return @{ ExitCode = $exitCode; Output = ($output | Out-String); Probes = $probes }
+    return @{ ExitCode = $exitCode; Output = ($output | Out-String); Probes = $probes; Settings = $settings }
 }
 
 function Assert-PublishedPorts {
@@ -483,6 +560,17 @@ foreach ($text in @(
 }
 if ($unreadyResult.Probes.Count -ne 45) {
     Fail-Test "[$($unreadyCase.Label)] expected 45 health probes, got $($unreadyResult.Probes.Count)"
+}
+
+$freshCase = @{ Label = "fresh install"; Env = @{}; Mutation = $null; Backend = "8080"; Frontend = "3000"; Fresh = $true }
+$freshResult = Invoke-InstallerCase -Case $freshCase
+Assert-PublishedPorts -Case $freshCase -Result $freshResult
+foreach ($setting in @("DO_NOT_TRACK=1", "ANALYTICS_DISABLED=true", "MULTICA_VCS_INTEGRATION_ENABLED=false", "MULTICA_THEME_REGISTRY_URL=off")) {
+    $key = ($setting -split '=')[0]
+    $matchesForKey = @($freshResult.Settings -match "^$key=")
+    if ($matchesForKey.Count -ne 1 -or $matchesForKey[0] -cne $setting) {
+        Fail-Test "fresh .env missing $setting"
+    }
 }
 
 Remove-Item $runnerScript -Force -ErrorAction SilentlyContinue

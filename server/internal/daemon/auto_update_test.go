@@ -4,6 +4,11 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -117,7 +122,7 @@ func TestTryAutoUpdate_ReleasesBarrierOnUpgradeFailure(t *testing.T) {
 	d, restartCalls := newAutoUpdateTestDaemon(t, "v0.1.13")
 	withStubRelease(t, &cli.GitHubRelease{TagName: "v0.1.14"}, nil)
 	d.runUpdateFn = func(string) (string, error) {
-		return "brew network error", errors.New("brew upgrade failed")
+		return "", errors.New("download update failed")
 	}
 
 	d.tryAutoUpdate(context.Background())
@@ -202,12 +207,33 @@ func TestTryAutoUpdate_RunsUpgradeAndRestartsOnNewer(t *testing.T) {
 	}
 }
 
+func TestRunUpdateUsesForkReleaseEvenUnderBrewPrefix(t *testing.T) {
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "brew"), []byte("#!/bin/sh\necho /\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/repos/paswolf/multica/releases/tags/v0.1.14-paswolf.1" {
+			t.Errorf("unexpected release request: %s", r.URL.Path)
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer api.Close()
+	t.Setenv("MULTICA_RELEASE_API_BASE_URL", api.URL)
+
+	d := &Daemon{logger: slog.Default()}
+	if _, err := d.runUpdate("v0.1.14-paswolf.1"); err == nil || !strings.Contains(err.Error(), "release API returned 404") {
+		t.Fatalf("runUpdate error = %v, want unavailable fork release", err)
+	}
+}
+
 func TestTryAutoUpdate_DoesNotRestartOnUpgradeFailure(t *testing.T) {
 	d, restartCalls := newAutoUpdateTestDaemon(t, "v0.1.13")
 	withStubRelease(t, &cli.GitHubRelease{TagName: "v0.1.14"}, nil)
 
 	d.runUpdateFn = func(string) (string, error) {
-		return "brew: network error", errors.New("brew upgrade failed")
+		return "", errors.New("download update failed")
 	}
 
 	d.tryAutoUpdate(context.Background())
