@@ -1544,7 +1544,7 @@ func (h *Handler) writeSession(w http.ResponseWriter, r *http.Request, user db.U
 		writeError(w, http.StatusInternalServerError, "failed to generate token")
 		return false
 	}
-	if err := auth.SetAuthCookies(w, tokenString); err != nil {
+	if err := auth.SetAuthCookies(w, r, tokenString, h.cfg.TrustedProxies); err != nil {
 		slog.Warn("failed to set auth cookies", "error", err)
 	}
 	if h.CFSigner != nil {
